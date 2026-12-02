@@ -78,8 +78,10 @@ export function StatCard({
   value,
   hint,
   tone = "default",
+  mobileAction,
 }: {
   kicker: string;
+  mobileAction?: ReactNode;
   /** A node so a value can carry a soft suffix ("R$ 3.666,66 de R$ 14.996,66"). */
   value: ReactNode;
   hint?: ReactNode;
@@ -99,6 +101,7 @@ export function StatCard({
         {value}
       </div>
       {hint ? <div className="ff-stat__hint">{hint}</div> : null}
+      {mobileAction}
     </div>
   );
 }

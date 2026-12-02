@@ -174,6 +174,20 @@ describe("emptyTransactionFieldValues", () => {
     });
   });
 
+  it.each(["income", "expense"] as const)(
+    "prefills %s with a blank category",
+    (kind) => {
+      const draft = emptyTransactionFieldValues(
+        { ...options, accounts: [] },
+        "2026-10-20",
+        kind,
+      );
+      expect(draft.kind).toBe(kind);
+      expect(draft.categoryId).toBe("");
+      expect(draft.payment).toBe(kind === "income" ? "" : "card:card-1");
+    },
+  );
+
   it("falls back to the first card, then to no payment", () => {
     expect(
       emptyTransactionFieldValues({ ...options, accounts: [] }, "2026-10-20")

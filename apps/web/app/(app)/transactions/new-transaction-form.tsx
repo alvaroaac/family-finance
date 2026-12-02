@@ -31,6 +31,7 @@ export function NewTransactionForm({
   subcategories,
   responsibles,
   initiallyOpen,
+  initialKind,
 }: {
   accounts: PaymentOption[];
   cards: PaymentOption[];
@@ -38,6 +39,7 @@ export function NewTransactionForm({
   subcategories: SubcategoryOption[];
   responsibles: ResponsibleOption[];
   initiallyOpen: boolean;
+  initialKind?: TransactionFieldValues["kind"];
 }) {
   const toast = useToast();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -47,7 +49,7 @@ export function NewTransactionForm({
   const [isSaving, startTransition] = useTransition();
   const options = { accounts, cards, categories, subcategories, responsibles };
   const [values, setValues] = useState(() =>
-    emptyTransactionFieldValues(options, currentHouseholdDate()),
+    emptyTransactionFieldValues(options, currentHouseholdDate(), initialKind),
   );
   const [fieldError, setFieldError] = useState<string | null>(null);
 

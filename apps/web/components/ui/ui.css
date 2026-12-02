@@ -113,6 +113,23 @@
   transition: all 0.16s;
 }
 
+.ff-stat__mobile-link {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  .ff-stat:has(.ff-stat__mobile-link) {
+    position: relative;
+  }
+
+  .ff-stat__mobile-link {
+    display: block;
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+  }
+}
+
 .ff-stat:hover {
   transform: translateY(-1px);
   border-color: var(--ff-accent);

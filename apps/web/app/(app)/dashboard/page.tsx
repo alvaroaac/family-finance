@@ -132,12 +132,26 @@ export default async function DashboardPage() {
       <div className="ff-grid-stats">
         <StatCard
           kicker="Entrou"
+          mobileAction={
+            <Link
+              href="/transactions?novo=income"
+              className="ff-stat__mobile-link"
+              aria-label="Entrou: registrar receita"
+            />
+          }
           value={formatBrlCents(summary.incomeCents)}
           tone="positive"
           hint="salários e outras entradas"
         />
         <StatCard
           kicker="Saiu"
+          mobileAction={
+            <Link
+              href="/transactions?novo=expense"
+              className="ff-stat__mobile-link"
+              aria-label="Saiu: registrar despesa"
+            />
+          }
           value={formatBrlCents(summary.expenseCents)}
           hint="Total lançado no mês."
         />
