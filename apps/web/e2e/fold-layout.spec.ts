@@ -77,3 +77,33 @@ test.describe("Fold 6 inner screen navigation", () => {
     ).toBeVisible();
   });
 });
+
+test.describe("dashboard transaction shortcuts", () => {
+  test.use({
+    viewport: { width: 412, height: 915 },
+    isMobile: true,
+    hasTouch: true,
+  });
+
+  test("opens an uncategorized transaction of the tapped card's type", async ({
+    page,
+  }, info) => {
+    await page.goto("/dashboard");
+    const cards = page.locator(".ff-grid-stats");
+    await expect(cards.getByRole("link")).toHaveCount(2);
+    for (const [card, kind] of [
+      ["Entrou", "Receita"],
+      ["Saiu", "Despesa"],
+    ] as const) {
+      await cards.getByRole("link", { name: new RegExp(card) }).tap();
+      const dialog = page.getByRole("dialog");
+      await expect(dialog.getByRole("radio", { name: kind })).toBeChecked();
+      await expect(dialog.locator('[name="categoryId"]')).toHaveValue("");
+      await page.screenshot({ path: info.outputPath(card + ".png") });
+      await page.goBack();
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await expect(cards).toBeVisible();
+    await expect(cards.getByRole("link")).toHaveCount(0);
+  });
+});

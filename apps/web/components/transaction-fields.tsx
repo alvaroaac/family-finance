@@ -72,10 +72,11 @@ function firstAccountPayment(options: TransactionFieldOptions): string {
 export function emptyTransactionFieldValues(
   options: TransactionFieldOptions,
   today: string,
+  kind: TransactionFieldValues["kind"] = "expense",
 ): TransactionFieldValues {
   const card = options.cards[0];
   return {
-    kind: "expense",
+    kind,
     amount: "",
     description: "",
     occurredOn: today,
@@ -83,7 +84,7 @@ export function emptyTransactionFieldValues(
     subcategoryId: "",
     payment:
       firstAccountPayment(options) ||
-      (card !== undefined ? `card:${card.id}` : ""),
+      (kind === "expense" && card !== undefined ? `card:${card.id}` : ""),
     purchaseMode: "avista",
     installmentCount: 2,
     responsible: "household",

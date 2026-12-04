@@ -89,7 +89,8 @@ export default async function TransactionsPage({
   const params = await searchParams;
   const { month, page, filters } = parseTransactionsSearchParams(params);
   const novoRaw = params.novo;
-  const novo = (Array.isArray(novoRaw) ? novoRaw[0] : novoRaw) === "1";
+  const novo = Array.isArray(novoRaw) ? novoRaw[0] : novoRaw;
+  const initialKind = novo === "income" ? "income" : "expense";
 
   let data = EMPTY_PAGE;
   let accounts: { id: string; name: string }[] = [];
@@ -227,7 +228,9 @@ export default async function TransactionsPage({
         categories={categories}
         subcategories={subcategories}
         responsibles={responsibles}
-        initiallyOpen={novo}
+        key={novo}
+        initiallyOpen={novo === "1" || novo === "income" || novo === "expense"}
+        initialKind={initialKind}
       />
 
       {/* Filter bar */}
