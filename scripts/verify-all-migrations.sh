@@ -519,6 +519,14 @@ after="$(docker exec "$container" pg_dump -U postgres -d "$identity_db" | \
   sed '/^\\restrict /d; /^\\unrestrict /d' | shasum -a 256)"
 [[ "$before" == "$after" ]] || { echo "202610080004 replay changed the identity database" >&2; exit 1; }
 
+# 202612091800: deleting an imported artifact leaves its claim as a tombstone.
+docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -1 -U postgres -d "$identity_db" -f - \
+  < "$repo_root/supabase/migrations/202612091800_import_claim_tombstones.sql" >/dev/null
+docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -U postgres -d "$identity_db" -f - \
+  < "$repo_root/packages/db/test/import-claim-tombstones-functional.sql" >/dev/null
+docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -U postgres -d "$identity_db" -f - \
+  < "$repo_root/packages/db/test/delete-household-functional.sql" >/dev/null
+
 # Compare a fresh catalog with the deployed pre-multi-tenant snapshot (0001..0027
 # plus PR42). The real ledger must converge and repeated apply must be a no-op.
 snapshot_db="family_finance_card_bill_upgrade"
