@@ -947,6 +947,13 @@ only be removed by hand in the production database.
 `import_item_claims` and `import_transaction_replacements`. On 2026-10-21 the
 duplicate "Vezes, dentista Joaquim" (12x R$ 6.750, Nubank) was removed this way.
 
+**Update 2026-12-09:** `202612091800_import_claim_tombstones.sql` changed the
+`import_item_claims` FKs to `on delete set null`. Deleting an imported
+transaction or group now keeps its claim with the link cleared, so the
+statement line still shows as already imported on re-import (the override
+brings it back). `import_transaction_replacements` still blocks a group delete,
+and the app still has no parcelado delete.
+
 **Revisit trigger:** The next time a parcelado purchase needs to be removed, or
 when quick capture or the bot makes repeat entries more common.
 
