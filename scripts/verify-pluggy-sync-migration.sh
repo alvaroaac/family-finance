@@ -33,4 +33,20 @@ docker exec -i "$name" psql -X -v ON_ERROR_STOP=1 -1 -U postgres -f - \
 docker exec -i "$name" psql -X -v ON_ERROR_STOP=1 -U postgres -f - \
   < packages/db/test/pluggy-sync-functional.sql >/dev/null
 
+# Reapply without Supabase role names and check that PUBLIC still loses access.
+docker exec -i "$name" psql -X -v ON_ERROR_STOP=1 -U postgres \
+  -c 'begin;
+      alter role anon rename to test_anon;
+      alter role authenticated rename to test_authenticated;
+      alter role service_role rename to test_service;
+      grant select on pluggy_records to public;
+      grant execute on function pluggy_begin_sync(uuid), _pluggy_require_member(uuid) to public;' \
+  -f - -c "do \$\$ begin
+    if has_table_privilege('test_anon','pluggy_records','select')
+      or has_function_privilege('test_anon','pluggy_begin_sync(uuid)','execute')
+      or has_function_privilege('test_anon','_pluggy_require_member(uuid)','execute') then
+      raise exception 'PUBLIC retained Pluggy privileges';
+    end if;
+  end \$\$; rollback;" < supabase/migrations/202612230000_pluggy_sync.sql >/dev/null
+
 echo "Pluggy sync migration apply/reapply and functional assertions passed"

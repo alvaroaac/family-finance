@@ -72,6 +72,7 @@ declare
   cat uuid := gen_random_uuid();
   sub uuid := gen_random_uuid();
   foreign_cat uuid := gen_random_uuid();
+  foreign_sub uuid := gen_random_uuid();
   conn uuid;
   run uuid;
   stale uuid;
@@ -89,7 +90,8 @@ begin
   insert into credit_cards(id,household_id,name) values
     (card,h,'Test'),(spare,h,'Spare'),(foreign_card,other,'Foreign');
   insert into categories(id,household_id,name) values (cat,h,'Books'),(foreign_cat,other,'Other');
-  insert into subcategories(id,household_id,category_id,name) values (sub,h,cat,'Comics');
+  insert into subcategories(id,household_id,category_id,name) values
+    (sub,h,cat,'Comics'),(foreign_sub,other,foreign_cat,'Foreign');
   perform set_config('test.category',cat::text,true);
   perform set_config('test.sub',sub::text,true);
 
@@ -155,6 +157,8 @@ begin
   perform set_config('request.jwt.claim.sub',caller::text,true);
   perform pg_temp.reject_op(pg_temp.op('create_transaction',pg_temp.entry('foreign'),
     jsonb_build_object('category',jsonb_build_object('categoryId',foreign_cat,'subcategoryId',null))),'23503');
+  perform pg_temp.reject_op(pg_temp.op('create_transaction',pg_temp.entry('foreign-sub'),
+    jsonb_build_object('category',jsonb_build_object('categoryId',cat,'subcategoryId',foreign_sub))),'23503');
   perform pg_temp.reject_op(pg_temp.op('link_transaction',pg_temp.entry('foreign'),jsonb_build_object('transactionId',t)));
   perform pg_temp.reject_op(pg_temp.op('link_parcel',pg_temp.entry('foreign','x',1),jsonb_build_object('installmentId',p)));
   perform pg_temp.reject_op(pg_temp.op('add_parcel',pg_temp.entry('foreign','x',2),jsonb_build_object('groupId',g)));
@@ -239,6 +243,10 @@ begin
     and status='POSTED' and pluggy_bill_id='bill' and pluggy_transaction_id='replacement'
     from pluggy_records where id=r.id),'replace ID');
   perform pg_temp.check_sync(pg_temp.sync(ops)->>'updated'='0','replace replay');
+  data := data || '{"pluggyTransactionId":"id-only"}';
+  result := pg_temp.sync(jsonb_build_array(pg_temp.op('replace_id',data,jsonb_build_object('recordId',r.id))));
+  perform pg_temp.check_sync(result->>'updated'='0' and (select pluggy_transaction_id='id-only'
+    and transaction_id=r.transaction_id from pluggy_records where id=r.id),'replace ID only');
   ops := jsonb_build_array(jsonb_build_object('type','missing','recordId',r.id));
   perform pg_temp.sync(ops,false);
   perform pg_temp.check_sync((select missing_since is not null and transaction_id is not null
@@ -248,6 +256,14 @@ begin
   result := pg_temp.sync(ops);
   perform pg_temp.check_sync(result->>'removed'='1' and not exists(select from transactions
     where id=r.transaction_id),'remove untouched after bank changes');
+
+  result := pg_temp.sync(jsonb_build_array(pg_temp.op('create_transaction',
+    pg_temp.entry('refund') || '{"kind":"income"}')));
+  perform pg_temp.check_sync(result->>'created'='1' and exists(select from pluggy_records rec
+    join transactions tx on tx.id=rec.transaction_id where rec.pluggy_transaction_id='refund'
+      and rec.kind='income' and tx.kind='income' and tx.credit_card_id=a.credit_card_id
+      and tx.amount_cents=421 and tx.invoice_month='2091-03' and tx.bank_invoice_month='2091-03'),
+    'card income');
 
   -- Each field alone must protect a row, even across another bank update.
   foreach change in array array['amount_cents=998','occurred_on=''2091-02-18''','description=''Handwritten''',
@@ -366,14 +382,40 @@ begin
   select installment_group_id into g from installments where id=r.installment_id;
   ops := jsonb_build_array(pg_temp.op('add_parcel',pg_temp.entry('part1','plan',1),jsonb_build_object('groupId',g)));
   perform pg_temp.check_sync(pg_temp.sync(ops)->>'updated'='1','add parcel');
+  perform pg_temp.check_sync((select total_amount_cents=1263 from installment_groups where id=g),
+    'earlier parcel already estimated');
   perform pg_temp.sync(jsonb_build_array(pg_temp.op('update',pg_temp.entry('part2','plan',2) ||
     '{"billMonth":"2091-05","amountCents":499}',jsonb_build_object('recordId',r.id))));
   perform pg_temp.check_sync((select total_amount_cents=1341 from installment_groups where id=g)
     and (select amount_cents=499 and due_month='2091-05' from installments where id=r.installment_id),'parcel delta');
+  result := pg_temp.sync(jsonb_build_array(jsonb_build_object('type','missing','recordId',r.id)));
+  perform pg_temp.check_sync(result->>'removed'='1' and not exists(select from pluggy_records where id=r.id)
+    and not exists(select from installments where id=r.installment_id)
+    and (select count(*)=2 from installments where installment_group_id=g),'remove one parcel');
+  perform pg_temp.check_sync((select total_amount_cents=842 from installment_groups where id=g),
+    'subtract removed parcel');
   select jsonb_agg(jsonb_build_object('type','missing','recordId',id)) into ops
     from pluggy_records where plan_key='plan';
   perform pg_temp.sync(ops);
   perform pg_temp.check_sync(not exists(select from installment_groups where id=g),'last parcel cleanup');
+
+  entries := jsonb_build_array(pg_temp.entry('grow1','grow',1),pg_temp.entry('grow2','grow',2));
+  perform pg_temp.sync(jsonb_build_array(jsonb_build_object('type','create_plan','entries',entries,
+    'totalAmountCents',842,'category','{"categoryId":null,"subcategoryId":null}'::jsonb)));
+  select * into strict r from pluggy_records where pluggy_transaction_id='grow1';
+  select installment_group_id into g from installments where id=r.installment_id;
+  ops := jsonb_build_array(
+    pg_temp.op('update',entries->0 || '{"status":"POSTED"}',jsonb_build_object('recordId',r.id)),
+    pg_temp.op('replace_id',entries->1 || '{"pluggyTransactionId":"new2","billMonth":"2091-04"}',
+      jsonb_build_object('recordId',(select id from pluggy_records where pluggy_transaction_id='grow2'))),
+    pg_temp.op('add_parcel',pg_temp.entry('grow3','grow',3) || '{"amountCents":425}',jsonb_build_object('groupId',g)));
+  result := pg_temp.sync(ops);
+  perform pg_temp.check_sync(result->>'updated'='1' and (select status='POSTED' from pluggy_records where id=r.id)
+    and exists(select from pluggy_records where pluggy_transaction_id='new2' and bill_month='2091-04')
+    and (select count(*)=3 from installments where installment_group_id=g),'count updated plan once');
+  perform pg_temp.check_sync((select total_amount_cents=1267 from installment_groups where id=g),
+    'add later parcel to total');
+  perform pg_temp.check_sync(pg_temp.sync(ops)->>'updated'='0','updated plan replay');
 
   insert into installment_groups(household_id,credit_card_id,description,total_amount_cents,installment_count,purchased_on,created_by_user_id)
     values (a.household_id,a.credit_card_id,'Manual',1263,3,'2091-02-06',auth.uid()) returning id into g;
@@ -389,6 +431,16 @@ begin
   perform pg_temp.reject_op(pg_temp.op('link_parcel',pg_temp.entry('other','other',1),jsonb_build_object('installmentId',p)),'23505');
   perform pg_temp.sync(jsonb_build_array(pg_temp.op('add_parcel',pg_temp.entry('old3','typed',3),jsonb_build_object('groupId',g))));
   perform pg_temp.refused(format('select pluggy_delete_plan(%L,%L)',a.household_id,g),'22023');
+  perform pg_temp.check_sync((select total_amount_cents=1263 from installment_groups where id=g),'typed plan addition');
+  select * into strict r from pluggy_records where pluggy_transaction_id='old3';
+  result := pg_temp.sync(jsonb_build_array(jsonb_build_object('type','missing','recordId',r.id)));
+  perform pg_temp.check_sync(result->>'removed'='1' and (select total_amount_cents=1263
+    from installment_groups where id=g),'typed plan removal');
+  select * into strict r from pluggy_records where pluggy_transaction_id='old1';
+  perform pg_temp.sync(jsonb_build_array(pg_temp.op('update',pg_temp.entry('old1','typed',1) ||
+    '{"amountCents":505}',jsonb_build_object('recordId',r.id))));
+  perform pg_temp.check_sync((select amount_cents=505 from installments where id=r.installment_id)
+    and (select total_amount_cents=1263 from installment_groups where id=g),'typed plan amount change');
 
   insert into transactions(household_id,credit_card_id,kind,description,amount_cents,occurred_on,
     category_id,subcategory_id,responsibility_scope,responsible_user_id,created_by_user_id)
@@ -429,6 +481,74 @@ begin
   perform pg_temp.check_sync(not exists(select from installment_groups where id=g)
     and (select count(*)=2 and bool_and(state='dismissed' and installment_id is null)
       from pluggy_records where plan_key='delete'),'delete synced plan');
+end $$;
+
+-- Seed imports as the database owner. Exercise the RPCs as a member.
+reset role;
+do $$
+declare
+  a pluggy_accounts;
+  batch uuid;
+  claim uuid;
+  t uuid;
+  g uuid;
+  r pluggy_records;
+  ops jsonb;
+  result jsonb;
+begin
+  select * into strict a from pluggy_accounts where connection_id=current_setting('test.conn')::uuid;
+  insert into import_batches(household_id,source,created_by_user_id)
+    values (a.household_id,'nubank_csv',auth.uid()) returning id into batch;
+  insert into transactions(household_id,credit_card_id,kind,description,amount_cents,occurred_on,
+    created_by_user_id,import_batch_id)
+    values (a.household_id,a.credit_card_id,'expense','Imported',1263,'2091-02-07',auth.uid(),batch)
+    returning id into t;
+  insert into import_item_claims(household_id,source,fingerprint_version,base_fingerprint,occurrence_no,
+    artifact_kind,import_batch_id,transaction_id)
+    values (a.household_id,'nubank_csv',1,repeat('a',64),1,'transaction',batch,t) returning id into claim;
+  insert into import_rows(household_id,import_batch_id,claim_id,transaction_id)
+    values (a.household_id,batch,claim,t);
+  insert into bot_interactions(household_id,transaction_id) values (a.household_id,t);
+
+  set local role authenticated;
+  result := pg_temp.sync(jsonb_build_array(jsonb_build_object('type','convert_transaction',
+    'entries',jsonb_build_array(pg_temp.entry('import1','imported',1),pg_temp.entry('import2','imported',2)),
+    'transactionId',t,'totalAmountCents',1263)));
+  set constraints import_item_claim_artifact_check immediate;
+  select i.installment_group_id into strict g from installments i join pluggy_records rec on rec.installment_id=i.id
+    where rec.pluggy_transaction_id='import1';
+  perform pg_temp.check_sync(result->>'linked'='1' and not exists(select from transactions where id=t)
+    and exists(select from import_item_claims where id=claim and artifact_kind='installment_group'
+      and transaction_id is null and installment_group_id=g),'transfer import claim on conversion');
+
+  perform pg_temp.sync(jsonb_build_array(pg_temp.op('create_transaction',pg_temp.entry('claimed'))));
+  select * into strict r from pluggy_records where pluggy_transaction_id='claimed';
+  reset role;
+  insert into import_item_claims(household_id,source,fingerprint_version,base_fingerprint,occurrence_no,
+    artifact_kind,import_batch_id,transaction_id)
+    values (a.household_id,'nubank_csv',1,repeat('b',64),1,'transaction',batch,r.transaction_id);
+  set local role authenticated;
+  result := pg_temp.sync(jsonb_build_array(jsonb_build_object('type','missing','recordId',r.id)));
+  perform pg_temp.check_sync(result->>'removed'='0' and (select transaction_id=r.transaction_id
+    and missing_since is not null from pluggy_records where id=r.id),'protect claimed transaction');
+
+  perform pg_temp.sync(jsonb_build_array(jsonb_build_object('type','create_plan',
+    'entries',jsonb_build_array(pg_temp.entry('claimed1','claimed-plan',1),pg_temp.entry('claimed2','claimed-plan',2)),
+    'totalAmountCents',842,'category','{"categoryId":null,"subcategoryId":null}'::jsonb)));
+  select i.installment_group_id into strict g from installments i join pluggy_records rec on rec.installment_id=i.id
+    where rec.pluggy_transaction_id='claimed1';
+  reset role;
+  insert into import_item_claims(household_id,source,fingerprint_version,base_fingerprint,occurrence_no,
+    artifact_kind,import_batch_id,installment_group_id)
+    values (a.household_id,'nubank_csv',1,repeat('c',64),1,'installment_group',batch,g);
+  set local role authenticated;
+  perform pg_temp.refused(format('select pluggy_delete_plan(%L,%L)',a.household_id,g),'23503');
+  select jsonb_agg(jsonb_build_object('type','missing','recordId',id)) into ops
+    from pluggy_records where plan_key='claimed-plan';
+  result := pg_temp.sync(ops);
+  perform pg_temp.check_sync(result->>'removed'='0' and (select count(*)=2 and bool_and(rec.missing_since is not null)
+    from installments i join pluggy_records rec on rec.installment_id=i.id where i.installment_group_id=g)
+    and (select total_amount_cents=842 from installment_groups where id=g),'protect all claimed parcels');
 end $$;
 
 rollback;

@@ -75,13 +75,21 @@ create index if not exists pluggy_records_account_idx on pluggy_records(pluggy_a
 do $$
 declare
   tab text;
+  api_role text;
 begin
   foreach tab in array array['pluggy_connections','pluggy_accounts','pluggy_records'] loop
     execute format('alter table %I enable row level security', tab);
     execute format('drop policy if exists pluggy_member_read on %I', tab);
     execute format('create policy pluggy_member_read on %I for select using (is_household_member(household_id))', tab);
-    execute format('revoke all on %I from public, anon, authenticated, service_role', tab);
-    execute format('grant select on %I to authenticated, service_role', tab);
+    execute format('revoke all on %I from public', tab);
+    foreach api_role in array array['anon','authenticated','service_role'] loop
+      begin
+        execute format('revoke all on %I from %I', tab, api_role);
+        if api_role <> 'anon' then
+          execute format('grant select on %I to %I', tab, api_role);
+        end if;
+      exception when undefined_object then null; end;
+    end loop;
   end loop;
 end $$;
 
@@ -420,6 +428,13 @@ begin
         and rec.pluggy_account_id = a.pluggy_account_id
     ) then
       r.applied_occurred_on := g.purchased_on;
+      -- The original total already includes estimates for earlier gaps.
+      if action = 'add_parcel' and not exists (
+        select from installments where installment_group_id = g.id and number > i.number
+      ) then
+        update installment_groups set total_amount_cents = total_amount_cents + i.amount_cents,
+          updated_at = now() where id = g.id;
+      end if;
     end if;
   end if;
   r.installment_id := i.id;
@@ -488,6 +503,9 @@ begin
     raise exception 'Partial plan replay' using errcode = '22023';
   end if;
   if g.id is not null and action = 'convert_transaction' then
+    update import_item_claims set artifact_kind = 'installment_group',
+      installment_group_id = g.id, transaction_id = null
+      where household_id = a.household_id and transaction_id = (op->>'transactionId')::uuid;
     delete from transactions where id = (op->>'transactionId')::uuid and household_id = a.household_id;
   end if;
   return wrote;
@@ -519,12 +537,17 @@ declare
   i installments;
   g installment_groups;
   pristine boolean;
-  delta bigint;
 begin
   if op->>'type' = 'update' and r.pluggy_transaction_id is distinct from previous.pluggy_transaction_id then
     raise exception 'Transaction ID mismatch' using errcode = '22023';
   end if;
   if r is not distinct from previous then return false; end if;
+  -- Persist an ID-only replacement without rewriting or counting the entry.
+  previous.pluggy_transaction_id := r.pluggy_transaction_id;
+  if r is not distinct from previous then
+    perform _pluggy_save(r);
+    return false;
+  end if;
   if r.transaction_id is not null then
     select * into t from transactions where id = r.transaction_id and household_id = a.household_id
       and credit_card_id = a.credit_card_id for update;
@@ -550,9 +573,10 @@ begin
     if found then
       pristine := _pluggy_fingerprint(i,g) = r.applied_fingerprint;
       if i.amount_cents = r.applied_amount_cents and i.amount_cents <> r.amount_cents then
-        delta := r.amount_cents - i.amount_cents;
-        update installment_groups set total_amount_cents = total_amount_cents + delta,
-          updated_at = now() where id = g.id;
+        if r.applied_occurred_on is not null then
+          update installment_groups set total_amount_cents = total_amount_cents + (r.amount_cents - i.amount_cents),
+            updated_at = now() where id = g.id;
+        end if;
         i.amount_cents := r.amount_cents;
         r.applied_amount_cents := r.amount_cents;
       end if;
@@ -581,7 +605,8 @@ begin
     if r.transaction_id is not null then
       select * into t from transactions where id = r.transaction_id and household_id = a.household_id
         and credit_card_id = a.credit_card_id for update;
-      if found and _pluggy_fingerprint(t) = r.applied_fingerprint then
+      if found and _pluggy_fingerprint(t) = r.applied_fingerprint
+         and not exists(select from import_item_claims where transaction_id = t.id) then
         delete from transactions where id = t.id;
         removed := true;
       end if;
@@ -590,10 +615,15 @@ begin
         and credit_card_id = a.credit_card_id for update;
       select * into g from installment_groups where id = i.installment_group_id
         and household_id = a.household_id and credit_card_id = a.credit_card_id for update;
-      if found and _pluggy_fingerprint(i,g) = r.applied_fingerprint then
+      if found and _pluggy_fingerprint(i,g) = r.applied_fingerprint
+         and not exists(select from import_item_claims where installment_group_id = g.id) then
         delete from installments where id = i.id;
-        delete from installment_groups where id = g.id
-          and not exists(select from installments where installment_group_id = g.id);
+        if not exists(select from installments where installment_group_id = g.id) then
+          delete from installment_groups where id = g.id;
+        elsif r.applied_occurred_on is not null then
+          update installment_groups set total_amount_cents = total_amount_cents - i.amount_cents,
+            updated_at = now() where id = g.id;
+        end if;
         removed := true;
       end if;
     end if;
@@ -621,6 +651,7 @@ declare
   removed integer := 0;
   conflicts integer;
   linked_plans text[] := '{}';
+  updated_plans text[] := '{}';
   plan text;
 begin
   perform _pluggy_lock_run(target_connection_id,target_run_id);
@@ -638,8 +669,8 @@ begin
       if not found then raise exception 'Invalid record' using errcode = '22023'; end if;
       if action = 'missing' then
         if _pluggy_missing(a,r,complete) then removed := removed + 1; end if;
-      elsif _pluggy_update(a,r,op) then
-        updated := updated + 1;
+      elsif not _pluggy_update(a,r,op) then
+        continue;
       end if;
     elsif action = 'dismiss' then
       perform _pluggy_dismiss(a,op->'pluggyTransactionIds');
@@ -656,11 +687,18 @@ begin
           linked := linked + 1;
           linked_plans := array_append(linked_plans, plan);
         end if;
-      elsif action = 'add_parcel' then
-        updated := updated + 1;
       end if;
     else
       raise exception 'Unknown sync operation' using errcode = '22023';
+    end if;
+    if action in ('update','replace_id','add_parcel') then
+      plan := op#>>'{entry,installment,planKey}';
+      if plan is null then
+        updated := updated + 1;
+      elsif not (plan = any(updated_plans)) then
+        updated := updated + 1;
+        updated_plans := array_append(updated_plans, plan);
+      end if;
     end if;
   end loop;
   select count(distinct plan_key) + count(*) filter (where plan_key is null) into conflicts
@@ -678,7 +716,9 @@ exception when others then
   raise exception 'Pluggy sync failed' using errcode = sqlstate;
 end $$;
 
-revoke all on function
+do $$
+declare
+  helpers constant text := '
   _pluggy_require_member(uuid), _pluggy_lock_run(uuid,uuid),
   _pluggy_facts(pluggy_records,jsonb), _pluggy_save(pluggy_records),
   _pluggy_fingerprint(transactions), _pluggy_fingerprint(installments,installment_groups),
@@ -687,14 +727,22 @@ revoke all on function
   _pluggy_parcel(pluggy_accounts,pluggy_records,jsonb,installment_groups),
   _pluggy_ingest(pluggy_accounts,jsonb), _pluggy_dismiss(pluggy_accounts,jsonb),
   _pluggy_update(pluggy_accounts,pluggy_records,jsonb),
-  _pluggy_missing(pluggy_accounts,pluggy_records,boolean)
-  from public, anon, authenticated, service_role;
-
-revoke all on function pluggy_connect(uuid,text,text,text,uuid,text),
+  _pluggy_missing(pluggy_accounts,pluggy_records,boolean)';
+  rpcs constant text := '
+  pluggy_connect(uuid,text,text,text,uuid,text),
   pluggy_begin_sync(uuid), pluggy_fail_sync(uuid,uuid,text), pluggy_apply_sync(uuid,uuid,jsonb),
-  pluggy_verify_records(uuid,uuid[],text), pluggy_delete_plan(uuid,uuid)
-  from public, anon;
-grant execute on function pluggy_connect(uuid,text,text,text,uuid,text),
-  pluggy_begin_sync(uuid), pluggy_fail_sync(uuid,uuid,text), pluggy_apply_sync(uuid,uuid,jsonb),
-  pluggy_verify_records(uuid,uuid[],text), pluggy_delete_plan(uuid,uuid)
-  to authenticated, service_role;
+  pluggy_verify_records(uuid,uuid[],text), pluggy_delete_plan(uuid,uuid)';
+  api_role text;
+begin
+  execute 'revoke all on function ' || helpers || ', ' || rpcs || ' from public';
+  foreach api_role in array array['anon','authenticated','service_role'] loop
+    begin
+      execute format('revoke all on function %s from %I', helpers, api_role);
+      if api_role = 'anon' then
+        execute 'revoke all on function ' || rpcs || ' from anon';
+      else
+        execute format('grant execute on function %s to %I', rpcs, api_role);
+      end if;
+    exception when undefined_object then null; end;
+  end loop;
+end $$;
