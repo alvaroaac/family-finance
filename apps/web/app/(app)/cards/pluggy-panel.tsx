@@ -16,6 +16,7 @@ import {
   type SyncPreview,
   type SyncSummary,
 } from "./pluggy-actions";
+import { OfxCheckForm } from "./ofx-check-form";
 import { PluggyConflictsDialog } from "./pluggy-conflicts-dialog";
 import type { PluggyConnectionView, PluggyView } from "./pluggy-view";
 
@@ -249,6 +250,8 @@ function ConnectionCard({
           </Button>
         ) : null}
       </div>
+
+      {connection.active ? <OfxCheckForm connectionId={connection.id} /> : null}
 
       <PluggyConflictsDialog
         open={conflictsOpen && waiting > 0}

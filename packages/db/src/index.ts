@@ -345,6 +345,7 @@ export {
   listPluggyConnections,
   getPluggyRecords,
   getPluggyCardRows,
+  getPluggyBillEntries,
   getPluggyImportClaims,
   connectPluggy,
   beginPluggySync,

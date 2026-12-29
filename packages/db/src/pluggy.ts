@@ -258,3 +258,92 @@ export async function deletePluggyPlan(
   if (error) throw new Error("Pluggy deletion failed");
   return true;
 }
+
+/** Match the app's invoice attribution, even when a bank date or month differs. */
+export async function getPluggyBillEntries(
+  client: AppSupabaseClient,
+  householdId: string,
+  cardId: string,
+  accountId: string,
+  month: string,
+) {
+  const [transactions, parcels, groups, links] = await Promise.all([
+    fetchAllRows("Pluggy bill transactions", (from, to) =>
+      client
+        .from("transactions")
+        .select("id, kind, amount_cents, occurred_on, description")
+        .eq("household_id", householdId)
+        .eq("credit_card_id", cardId)
+        .eq("invoice_month", month)
+        .is("installment_id", null)
+        .order("id")
+        .range(from, to),
+    ),
+    fetchAllRows("Pluggy bill parcels", (from, to) =>
+      client
+        .from("installments")
+        .select(
+          "id, installment_group_id, number, installment_count, amount_cents, description",
+        )
+        .eq("household_id", householdId)
+        .eq("credit_card_id", cardId)
+        .eq("due_month", month)
+        .order("id")
+        .range(from, to),
+    ),
+    fetchAllRows("Pluggy bill purchase dates", (from, to) =>
+      client
+        .from("installment_groups")
+        .select("id, purchased_on")
+        .eq("household_id", householdId)
+        .eq("credit_card_id", cardId)
+        .order("id")
+        .range(from, to),
+    ),
+    fetchAllRows("Pluggy bill links", (from, to) =>
+      client
+        .from("pluggy_records")
+        .select("id, transaction_id, installment_id")
+        .eq("household_id", householdId)
+        .eq("pluggy_account_id", accountId)
+        .eq("state", "linked")
+        .is("verified_at", null)
+        .order("id")
+        .range(from, to),
+    ),
+  ]);
+
+  // Only unverified links need record IDs. Each link column is unique,
+  // but a transaction and a parcel can have the same ID.
+  const byTransaction = new Map(links.map((r) => [r.transaction_id, [r.id]]));
+  const byParcel = new Map(links.map((r) => [r.installment_id, [r.id]]));
+  const dates = new Map(groups.map((g) => [g.id, g.purchased_on]));
+  return [
+    ...transactions.flatMap((t) => {
+      if (t.kind === "transfer") return [];
+      return [
+        {
+          id: t.id,
+          kind: t.kind,
+          amountCents: t.amount_cents,
+          occurredOn: t.occurred_on,
+          description: t.description,
+          recordIds: byTransaction.get(t.id) ?? [],
+        },
+      ];
+    }),
+    ...parcels.map((p) => {
+      const occurredOn = dates.get(p.installment_group_id);
+      if (!occurredOn) throw new Error("Missing bill purchase");
+      return {
+        id: p.id,
+        kind: "expense" as const,
+        amountCents: p.amount_cents,
+        occurredOn,
+        description: p.description,
+        installment: { number: p.number, count: p.installment_count },
+        recordIds: byParcel.get(p.id) ?? [],
+      };
+    }),
+  ];
+}

@@ -6,8 +6,19 @@ import { getServerEnv } from "@family-finance/config";
 import {
   deletePluggyPlan,
   findHouseholdIdForCurrentUser,
+  getCardBillOverview,
+  getPluggyBillEntries,
+  getPluggyConnection,
   verifyPluggyRecords,
 } from "@family-finance/db";
+import { currentHouseholdDate } from "@family-finance/domain";
+import { decodeOfx, nubankOfxAdapter } from "@family-finance/importers";
+import {
+  checkOfx,
+  MAX_OFX_BYTES,
+  OFX_CHECK_ERROR,
+  OFX_READ_ERROR,
+} from "../../../lib/pluggy/ofx-check";
 import { requireAuthorizedUser } from "../../../lib/auth";
 import {
   connectCard,
@@ -97,6 +108,8 @@ async function execute<T>(
     }
     return { ok: true, value };
   } catch (error) {
+    if (error instanceof OfxCheckError)
+      return { ok: false, message: error.message };
     // Name only: other messages could carry bank or household data.
     console.error(
       "[web] pluggy action failed:",
@@ -192,4 +205,108 @@ export async function deleteSyncedPlanAction(
     },
   );
   return actionState(result, "Compra excluída.");
+}
+
+class OfxCheckError extends Error {}
+
+const ofxFile = z
+  .instanceof(File)
+  .refine(
+    (file) =>
+      file.size > 0 &&
+      file.size <= MAX_OFX_BYTES &&
+      file.name.toLowerCase().endsWith(".ofx") &&
+      [
+        "",
+        "application/x-ofx",
+        "application/ofx",
+        "application/vnd.intu.qfx",
+        "application/octet-stream",
+        "text/plain",
+        "text/ofx",
+        "application/xml",
+        "text/xml",
+      ].includes(file.type),
+  );
+
+async function readOfx(file: File) {
+  try {
+    const bytes = new Uint8Array(await ofxFile.parse(file).arrayBuffer());
+    if (!bytes.includes(0)) {
+      const { rows, errors } = await nubankOfxAdapter.parse(decodeOfx(bytes));
+      if (!errors.length && rows.length) return rows;
+    }
+  } catch {
+    // File and parser exceptions can contain private data.
+  }
+  throw new OfxCheckError(OFX_READ_ERROR);
+}
+
+function billReport(result: ReturnType<typeof checkOfx>) {
+  return {
+    matched: result.matched.length,
+    onlyInBank: result.onlyInBank.map(
+      ({ description, occurredOn, amount }) => ({
+        description,
+        occurredOn,
+        amountCents: amount.cents,
+      }),
+    ),
+    onlyInApp: result.onlyInApp.map(
+      ({ description, occurredOn, amountCents }) => ({
+        description,
+        occurredOn,
+        amountCents,
+      }),
+    ),
+    differentAmount: result.differentAmount.map(({ bank, app }) => ({
+      description: bank.description,
+      occurredOn: bank.occurredOn,
+      bankAmountCents: bank.amount.cents,
+      appAmountCents: app.amountCents,
+    })),
+  };
+}
+
+export type OfxCheckResult = ReturnType<typeof billReport>;
+
+export async function checkClosedBillAction(
+  connectionId: string,
+  billMonth: string,
+  file: File,
+): Promise<Result<OfxCheckResult>> {
+  return execute(OFX_CHECK_ERROR, async ({ client, householdId }) => {
+    const month = z
+      .string()
+      .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
+      .parse(billMonth);
+    const { card, account } = await getPluggyConnection(
+      client,
+      householdId,
+      id.parse(connectionId),
+    );
+    const bills = await getCardBillOverview(
+      client,
+      householdId,
+      month,
+      currentHouseholdDate(),
+    );
+    const bill = bills.find((b) => b.card.id === card.id);
+    if (!bill) throw new Error("Missing bill");
+    if (!bill.summary.closed)
+      throw new OfxCheckError("Só dá para conferir uma fatura fechada.");
+
+    const rows = await readOfx(file);
+    const entries = await getPluggyBillEntries(
+      client,
+      householdId,
+      card.id,
+      account.pluggy_account_id,
+      month,
+    );
+    const result = checkOfx(rows, entries);
+    const ids = result.matched.flatMap(({ app }) => app.recordIds);
+    if (ids.length) await verifyPluggyRecords(client, householdId, ids, "ofx");
+    return billReport(result);
+  });
 }

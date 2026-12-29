@@ -1,4 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { revalidatePath } from "next/cache";
+import {
+  nubankOfxFixture,
+  ofxTransaction,
+} from "../../../packages/importers/src/__fixtures__/nubank-ofx";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   findInstallmentPurchasesFiltered,
@@ -13,6 +18,7 @@ import { suggestCategories } from "../lib/import-categorization";
 import { listPluggyConflicts } from "../lib/pluggy/sync";
 import type { PluggyTransaction } from "../lib/pluggy/client";
 import {
+  checkClosedBillAction as checkBill,
   connectPluggyAction,
   previewPluggySyncAction as preview,
   runPluggySyncAction as run,
@@ -828,6 +834,7 @@ async function expectAllDenied() {
     resolve(connection, [{ key: "x", action: "keep" }]),
     confirm([randomUUID()]),
     deletePlan(randomUUID()),
+    checkBill(connection, "2030-06", upload()),
   ]);
   for (const result of results)
     expect("ok" in result ? result.ok : result.status === "success").toBe(
@@ -1028,4 +1035,296 @@ it("rejects malformed input for every action before the lock or bank request", a
   expect(await deletePlan("bad")).toMatchObject({ status: "error" });
   expect(f.fetch).not.toHaveBeenCalled();
   expect(f.rpc).not.toHaveBeenCalled();
+});
+
+const unreadable = {
+  ok: false,
+  message: "Não foi possível ler o arquivo OFX.",
+};
+const checkFailed = {
+  ok: false,
+  message: "Não foi possível conferir a fatura.",
+};
+const limit = 1024 * 1024;
+const upload = (
+  body: BlobPart = nubankOfxFixture(),
+  name = "fatura.OFX",
+  type = "application/x-ofx",
+) => new File([body], name, { type });
+
+function closeJuly() {
+  table("card_bill_closures").push({
+    ...scope,
+    bill_month: "2030-07",
+    state: "closed",
+  });
+}
+
+it("uses the selected card's closed flag, including a reopened bill, before reading the file", async () => {
+  table("card_bill_closures").push(
+    { ...scope, bill_month: "2030-06", state: "open" },
+    {
+      ...scope,
+      credit_card_id: randomUUID(),
+      bill_month: "2030-07",
+      state: "closed",
+    },
+  );
+  const file = upload("broken");
+  const read = vi.spyOn(file, "arrayBuffer");
+  for (const month of ["2030-06", "2030-07"])
+    expect(await checkBill(connection, month, file)).toEqual({
+      ok: false,
+      message: "Só dá para conferir uma fatura fechada.",
+    });
+  expect(read).not.toHaveBeenCalled();
+  expect(f.rpc).not.toHaveBeenCalled();
+});
+
+it("rejects invalid IDs, months and another household's connection without reading the upload", async () => {
+  const file = upload();
+  const read = vi.spyOn(file, "arrayBuffer");
+  for (const month of ["2030-13", "2030-00", "2030-6", "2030-06-01"])
+    expect(await checkBill(connection, month, file)).toEqual(checkFailed);
+  expect(await checkBill("bad", "2030-06", file)).toEqual(checkFailed);
+  table("pluggy_connections")[0]!.household_id = randomUUID();
+  expect(await checkBill(connection, "2030-06", file)).toEqual(checkFailed);
+  expect(read).not.toHaveBeenCalled();
+  expect(f.rpc).not.toHaveBeenCalled();
+});
+
+it("checks every charge once, verifies only fresh exact links, and returns only display fields", async () => {
+  f.api.rows = [
+    tx("single"),
+    tx("confirmed", 30),
+    tx("near", 50),
+    parcel(2),
+    parcel(3),
+  ];
+  expect(await run(connection)).toMatchObject({ ok: true });
+  const record = (id: string) =>
+    records().find((r) => r.pluggy_transaction_id === id)!;
+  const confirmed = record("confirmed");
+  await confirm([String(confirmed.id)]);
+  const prior = { ...confirmed };
+  const manualRefund = manual(700, "2030-06-30", "income");
+  table("transactions").push(
+    manualRefund,
+    manual(1700),
+    manual(8000, undefined, "transfer"),
+    { ...manual(1200), installment_id: record("parcel-2").installment_id },
+    { ...manual(4000), invoice_month: "2030-08" },
+    { ...manual(4000), credit_card_id: randomUUID() },
+    { ...manual(4000), household_id: randomUUID() },
+  );
+  closeJuly();
+  const rows = [
+    ofxTransaction({ TRNAMT: "-23", DTPOSTED: "20300705" }),
+    ofxTransaction({ TRNAMT: "-30", DTPOSTED: "20300705" }),
+    ofxTransaction({ TRNAMT: "-50.09", DTPOSTED: "20300706", MEMO: "Quase" }),
+    ofxTransaction({
+      TRNAMT: "-12",
+      DTPOSTED: "20300705",
+      MEMO: "Teste - Parcela 2/3",
+    }),
+    ofxTransaction({ TRNAMT: "7", TRNTYPE: "CREDIT", DTPOSTED: "20300701" }),
+    ofxTransaction({
+      TRNAMT: "80",
+      TRNTYPE: "CREDIT",
+      MEMO: "Pagamento recebido",
+    }),
+    ofxTransaction({ TRNAMT: "-39", DTPOSTED: "20300707", MEMO: "Extra" }),
+  ];
+  const file = upload(nubankOfxFixture(rows.join("")));
+  const before = structuredClone([
+    table("transactions"),
+    table("installments"),
+    table("installment_groups"),
+  ]);
+  vi.clearAllMocks();
+  const result = await checkBill(connection, "2030-07", file);
+  expect(result).toEqual({
+    ok: true,
+    value: {
+      matched: 4,
+      onlyInBank: [
+        { description: "Extra", occurredOn: "2030-07-07", amountCents: 3900 },
+      ],
+      onlyInApp: [
+        { description: "Manual", occurredOn: "2030-07-06", amountCents: 1700 },
+      ],
+      differentAmount: [
+        {
+          description: "Quase",
+          occurredOn: "2030-07-06",
+          bankAmountCents: 5009,
+          appAmountCents: 5000,
+        },
+      ],
+    },
+  });
+  expect(f.rpc).toHaveBeenCalledTimes(1);
+  expect(f.rpc).toHaveBeenCalledWith("pluggy_verify_records", {
+    target_household_id: home,
+    source: "ofx",
+    record_ids: expect.arrayContaining([
+      record("single").id,
+      record("parcel-2").id,
+    ]),
+  });
+  expect(f.rpc.mock.calls[0]![1].record_ids).toHaveLength(2);
+  expect(record("single").verified_by).toBe("ofx");
+  expect(record("parcel-2").verified_by).toBe("ofx");
+  expect(record("confirmed")).toEqual(prior);
+  expect(record("near").verified_at).toBeNull();
+  expect(record("parcel-3").verified_at).toBeNull();
+  expect(revalidatePath).toHaveBeenCalledWith("/cards");
+  expect(await checkBill(connection, "2030-07", file)).toEqual(result);
+  expect(f.rpc).toHaveBeenCalledTimes(1);
+  expect([
+    table("transactions"),
+    table("installments"),
+    table("installment_groups"),
+  ]).toEqual(before);
+  expect(f.fetch).not.toHaveBeenCalled();
+  expect(console.error).not.toHaveBeenCalled();
+});
+
+it("reads past the first page of charges, parcel dates and links", async () => {
+  closeJuly();
+  for (let i = 1000; i >= 0; i--) {
+    const id = String(i).padStart(4, "0");
+    table("transactions").push({
+      ...manual(i === 1000 ? 2550 : 500, "2030-07-05"),
+      description: "Compra " + id,
+      id,
+    });
+    table("installment_groups").push({
+      ...scope,
+      id,
+      purchased_on: "2030-01-01",
+    });
+    table("installments").push({
+      ...scope,
+      id: "p" + id,
+      installment_group_id: id,
+      due_month: "2030-07",
+      number: 2,
+      installment_count: 3,
+      amount_cents: 200,
+      description: "Parcela " + id,
+    });
+    records().push({
+      id: "r" + id,
+      household_id: home,
+      pluggy_account_id: account.id,
+      state: "linked",
+      transaction_id: id,
+      verified_at: null,
+    });
+  }
+  const result = await checkBill(
+    connection,
+    "2030-07",
+    upload(nubankOfxFixture(ofxTransaction({ DTPOSTED: "20300705" }))),
+  );
+  if (!result.ok) throw new Error(result.message);
+  expect(result.value.matched).toBe(1);
+  expect(result.value.onlyInApp).toHaveLength(2001);
+  expect(result.value.onlyInApp[0]?.description).toBe("Compra 0000");
+  expect(result.value.onlyInApp.at(-1)).toEqual({
+    description: "Parcela 1000",
+    occurredOn: "2030-01-01",
+    amountCents: 200,
+  });
+  expect(records()[0]?.verified_by).toBe("ofx");
+});
+
+it("accepts the 1 MiB boundary and declared Windows-1252 text on an automatically closed bill", async () => {
+  const body = nubankOfxFixture(ofxTransaction({ MEMO: "Café" }));
+  const bytes = Buffer.from(body.padEnd(limit), "latin1");
+  const result = await checkBill(
+    connection,
+    "2030-06",
+    upload(bytes, "teste.ofx", "text/plain"),
+  );
+  expect(result).toMatchObject({
+    ok: true,
+    value: { matched: 0, onlyInBank: [{ description: "Café" }] },
+  });
+  expect(f.rpc).not.toHaveBeenCalled();
+});
+
+it("refuses the entire upload on any file or adapter error without leaking data or verifying a valid row", async () => {
+  const entry = { ...manual(2550, "2026-08-15"), invoice_month: "2026-08" };
+  table("transactions").push(entry);
+  records().push({
+    ...scope,
+    id: randomUUID(),
+    pluggy_account_id: account.id,
+    transaction_id: entry.id,
+    state: "linked",
+    verified_at: null,
+  });
+  const valid = nubankOfxFixture();
+  const broken = upload();
+  vi.spyOn(broken, "arrayBuffer").mockRejectedValue(
+    new Error("Loja teste -25.50"),
+  );
+  const invalidEncoding = Buffer.from(
+    valid
+      .replace("CHARSET:1252", "CHARSET:UTF-8")
+      .replace("Loja teste", "Café"),
+    "latin1",
+  );
+  for (const file of [
+    null as unknown as File,
+    upload(invalidEncoding),
+    broken,
+    upload(""),
+    upload("broken"),
+    upload(valid.padEnd(limit + 1)),
+    upload(valid, "wrong.csv"),
+    upload(valid, "wrong.ofx", "image/png"),
+    upload(valid + "\0"),
+    upload(nubankOfxFixture("")),
+    upload(
+      nubankOfxFixture(
+        ofxTransaction({
+          TRNTYPE: "CREDIT",
+          TRNAMT: "30",
+          MEMO: "Pagamento recebido",
+        }),
+      ),
+    ),
+    upload(
+      nubankOfxFixture(ofxTransaction() + ofxTransaction({ TRNAMT: "broken" })),
+    ),
+  ])
+    expect(await checkBill(connection, "2026-08", file)).toEqual(unreadable);
+  expect(records()[0]!.verified_at).toBeNull();
+  expect(f.rpc).not.toHaveBeenCalled();
+  expect(f.fetch).not.toHaveBeenCalled();
+  expect(revalidatePath).not.toHaveBeenCalled();
+  expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toMatch(
+    /Loja teste|25.50|OFXHEADER/,
+  );
+});
+
+it("returns the generic error on a failed verification without logging the backend message", async () => {
+  f.api.rows = [tx("single")];
+  expect(await run(connection)).toMatchObject({ ok: true });
+  closeJuly();
+  vi.clearAllMocks();
+  f.rpc.mockRejectedValueOnce(new Error("Loja single -23.00"));
+  const file = upload(
+    nubankOfxFixture(ofxTransaction({ DTPOSTED: "20300705", TRNAMT: "-23" })),
+  );
+  expect(await checkBill(connection, "2030-07", file)).toEqual(checkFailed);
+  expect(f.rpc).toHaveBeenCalledTimes(1);
+  expect(records()[0]!.verified_at).toBeNull();
+  expect(revalidatePath).not.toHaveBeenCalled();
+  expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toMatch(
+    /Loja|23\.00|OFXHEADER/,
+  );
 });

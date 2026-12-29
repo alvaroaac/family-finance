@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppSupabaseClient, SyncInfo } from "@family-finance/db";
 
 import {
+  checkClosedBillAction,
   confirmSyncedEntryAction,
   connectPluggyAction,
   deleteSyncedPlanAction,
@@ -39,6 +40,7 @@ vi.mock("../lib/supabase", () => ({
   createServerSupabaseClient: async () => client,
 }));
 vi.mock("../app/(app)/cards/pluggy-actions", () => ({
+  checkClosedBillAction: vi.fn(),
   connectPluggyAction: vi.fn(),
   previewPluggySyncAction: vi.fn(),
   runPluggySyncAction: vi.fn(),
@@ -784,5 +786,147 @@ describe("synced entry", () => {
     await click("Excluir");
     expect(deleteSyncedPlanAction).toHaveBeenCalledWith("plan-1");
     expect(document.body.textContent).toContain("Compra excluída.");
+  });
+});
+
+describe("OFX check", () => {
+  const empty = {
+    matched: 0,
+    onlyInApp: [],
+    onlyInBank: [],
+    differentAmount: [],
+  };
+  const status = () => host.querySelector('details [role="status"]')!;
+  async function submit(file = new File(["fake"], "fatura.ofx")) {
+    const form = host.querySelector("details form")!;
+    const input = form.querySelector('input[type="file"]')!;
+    Object.defineProperty(input, "files", {
+      value: [file],
+      configurable: true,
+    });
+    await act(async () => {
+      form.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      );
+    });
+  }
+
+  it("only offers active connections the previous São Paulo month and keeps the result after refresh", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2030-02-01T01:30:00Z"));
+      await renderPanel([inactive]);
+      expect(host.querySelector("details")).toBeNull();
+      await renderPanel([active]);
+    } finally {
+      vi.useRealTimers();
+    }
+    const summary = host.querySelector("details summary")!;
+    expect(summary.textContent).toBe("Conferir fatura com OFX");
+    await check(summary);
+    const month = host.querySelector<HTMLInputElement>(
+      'input[type="month"][aria-label="Fatura"]',
+    )!;
+    expect(month.value).toBe("2029-12");
+    expect(
+      host.querySelector<HTMLInputElement>(
+        'input[type="file"][aria-label="Arquivo OFX"]',
+      )!.accept,
+    ).toBe(".ofx");
+    expect(button("Conferir").disabled).toBe(false);
+    month.value = "2029-09";
+    const file = new File(["fake"], "teste.ofx");
+    const request =
+      deferred<Awaited<ReturnType<typeof checkClosedBillAction>>>();
+    vi.mocked(checkClosedBillAction).mockReturnValueOnce(request.promise);
+    await submit(file);
+    expect(checkClosedBillAction).toHaveBeenCalledWith(
+      active.id,
+      "2029-09",
+      file,
+    );
+    expect(button("Conferindo…").disabled).toBe(true);
+    await act(async () =>
+      request.resolve({ ok: true, value: { ...empty, matched: 12 } }),
+    );
+    await renderPanel([{ ...active }]);
+    expect(host.querySelector("details")!.open).toBe(true);
+    expect(status().textContent).toContain("12 lançamentos conferidos.");
+    expect(status().textContent).toContain("A fatura confere com o banco.");
+    expect(status().querySelector("li")).toBeNull();
+    expect(status().textContent).not.toMatch(
+      /Só no banco|Só no app|Valor diferente/,
+    );
+  });
+
+  it("announces the count and only nonempty lists with formatted amounts", async () => {
+    const row = {
+      description: "Loja",
+      occurredOn: "2030-03-14",
+      amountCents: 1234,
+    };
+    vi.mocked(checkClosedBillAction).mockResolvedValueOnce({
+      ok: true,
+      value: {
+        matched: 1,
+        onlyInBank: [row],
+        onlyInApp: [{ ...row, description: "Feira" }],
+        differentAmount: [
+          {
+            description: "Café",
+            occurredOn: row.occurredOn,
+            bankAmountCents: 1234,
+            appAmountCents: 1230,
+          },
+        ],
+      },
+    });
+    await renderPanel([active]);
+    await submit();
+    const text = status().textContent!;
+    expect(text).toContain("1 lançamento conferido.");
+    expect(text).not.toContain("A fatura confere");
+    expect(text).toMatch(/Só no banco.*Só no app.*Valor diferente/);
+    const rows = [...status().querySelectorAll("li")].map(
+      (li) => li.textContent,
+    );
+    expect(rows).toHaveLength(3);
+    for (const [index, name] of ["Loja", "Feira", "Café"].entries()) {
+      expect(rows[index]).toContain("14/03/2030");
+      expect(rows[index]).toContain(name);
+      expect(rows[index]).toMatch(/R\$\s12,34/);
+    }
+    expect(rows[2]).toMatch(/Banco: R\$\s12,34.*No app: R\$\s12,30/);
+    vi.mocked(checkClosedBillAction).mockResolvedValueOnce({
+      ok: true,
+      value: { ...empty, onlyInBank: [row] },
+    });
+    await submit();
+    expect(status().textContent).toContain("Nenhum lançamento conferido.");
+    expect(status().textContent).toContain("Só no banco");
+    expect(status().textContent).not.toMatch(
+      /Só no app|Valor diferente|A fatura confere/,
+    );
+  });
+
+  it("shows panel alerts for oversized uploads, action failures and rejected requests", async () => {
+    await renderPanel([active]);
+    const alert = () =>
+      host.querySelector('details .ff-alert.ff-alert--negative[role="alert"]')
+        ?.textContent;
+    await submit(new File([new Uint8Array(1024 * 1024 + 1)], "large.ofx"));
+    expect(alert()).toBe("Não foi possível ler o arquivo OFX.");
+    expect(checkClosedBillAction).not.toHaveBeenCalled();
+    vi.mocked(checkClosedBillAction).mockResolvedValueOnce({
+      ok: false,
+      message: "Só dá para conferir uma fatura fechada.",
+    });
+    await submit();
+    expect(alert()).toBe("Só dá para conferir uma fatura fechada.");
+    vi.mocked(checkClosedBillAction).mockRejectedValueOnce(
+      new Error("private"),
+    );
+    await submit();
+    expect(alert()).toBe("Não foi possível conferir a fatura.");
   });
 });
