@@ -25,7 +25,10 @@ import {
 } from "./actions";
 import { loadFaturasView, parseFaturaParam, type FaturasView } from "./faturas";
 import { FaturasSection } from "./faturas-section";
+import { PluggyPanel } from "./pluggy-panel";
+import { loadPluggyView, type PluggyView } from "./pluggy-view";
 import { CardPurchaseForm } from "./purchase-form";
+import { DeleteSyncedPlan, SyncLabels } from "./synced-entry";
 
 export const metadata = {
   title: "Cartões — Casa",
@@ -42,6 +45,7 @@ type CardsData = {
   subcategories: { id: string; categoryId: string; name: string }[];
   accounts: { id: string; name: string }[];
   faturas: FaturasView;
+  pluggy: PluggyView | null;
   todaySp: string;
   loadError: string | null;
 };
@@ -55,6 +59,7 @@ async function loadData(faturaMonth: string | null): Promise<CardsData> {
     subcategories: [],
     accounts: [],
     faturas: { month: faturaMonth, cards: [] },
+    pluggy: null,
     todaySp,
   };
   try {
@@ -74,6 +79,7 @@ async function loadData(faturaMonth: string | null): Promise<CardsData> {
         loadFaturasView(client, householdId, faturaMonth, todaySp),
       ],
     );
+    const pluggy = await loadPluggyView(client, householdId, cards);
     // Card purchases are expenses — income categories don't apply here.
     const expenseCategories = categories.filter((c) => c.kind === "expense");
     const subLists = await Promise.all(
@@ -93,6 +99,7 @@ async function loadData(faturaMonth: string | null): Promise<CardsData> {
       })),
       accounts: accounts.map((a) => ({ id: a.id, name: a.name })),
       faturas,
+      pluggy,
       todaySp,
       loadError: null,
     };
@@ -164,6 +171,7 @@ export default async function CardsPage({
     subcategories,
     accounts,
     faturas,
+    pluggy,
     todaySp,
     loadError,
   } = await loadData(parseFaturaParam(fatura));
@@ -200,6 +208,10 @@ export default async function CardsPage({
 
       {cards.length > 0 ? (
         <FaturasSection view={faturas} accounts={accounts} todaySp={todaySp} />
+      ) : null}
+
+      {pluggy !== null && cards.length > 0 ? (
+        <PluggyPanel view={pluggy} />
       ) : null}
 
       {/* Registered cards */}
@@ -331,6 +343,15 @@ export default async function CardsPage({
                     <div className="ff-card-purchase__meta">
                       {purchaseInstallmentLabel(purchase)}
                     </div>
+                    <SyncLabels sync={purchase.sync} />
+                    {purchase.sync?.createdBySync ? (
+                      <DeleteSyncedPlan
+                        groupId={purchase.id}
+                        description={
+                          purchase.purchaseDescription ?? purchase.description
+                        }
+                      />
+                    ) : null}
                   </div>
                   <strong className="ff-num">
                     {formatBrl(purchase.totalAmountCents)}

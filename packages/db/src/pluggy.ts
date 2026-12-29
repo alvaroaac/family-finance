@@ -52,6 +52,30 @@ export async function getPluggyConnection(
   return { connection: connection.data, account: account.data, card };
 }
 
+/** The household's card connections, oldest first, each with its card's ID. */
+export async function listPluggyConnections(
+  client: AppSupabaseClient,
+  householdId: string,
+) {
+  const [connections, accounts] = await Promise.all([
+    client
+      .from("pluggy_connections")
+      .select("*")
+      .eq("household_id", householdId)
+      .order("created_at"),
+    client.from("pluggy_accounts").select("*").eq("household_id", householdId),
+  ]);
+  if (connections.error || accounts.error)
+    throw new Error("Failed to list Pluggy connections");
+  const cardIds = new Map(
+    accounts.data.map((a) => [a.connection_id, a.credit_card_id]),
+  );
+  return connections.data.flatMap((connection) => {
+    const creditCardId = cardIds.get(connection.id);
+    return creditCardId ? [{ connection, creditCardId }] : [];
+  });
+}
+
 export function getPluggyRecords(
   client: AppSupabaseClient,
   householdId: string,

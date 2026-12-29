@@ -342,6 +342,7 @@ export type { SyncInfo } from "./repositories.js";
 export {
   getPluggyCard,
   getPluggyConnection,
+  listPluggyConnections,
   getPluggyRecords,
   getPluggyCardRows,
   getPluggyImportClaims,

@@ -26,6 +26,8 @@ import type {
   ResponsibleOption,
   SubcategoryOption,
 } from "../../../components/transaction-fields";
+import { deleteSyncedPlanAction } from "../cards/pluggy-actions";
+import { DELETE_PLAN_CONFIRMATION, SyncLabels } from "../cards/synced-entry";
 import {
   updateTransactionAction,
   updateInstallmentGroupAction,
@@ -43,6 +45,7 @@ import {
  * the installment group, and the server repo refuses the edit anyway.
  * Parcelado (installment_purchase) rows edit categoria/subcategoria through
  * their own action (group id, not a transaction id); the rest stays read-only.
+ * Only a parcelado created by sync can be deleted here.
  *
  * Re-skin (Transacoes.dc.html): desktop grid table with pending stripes and
  * an inline delete-confirm row ("Isso não dá pra desfazer." / "Deixa pra lá"
@@ -117,6 +120,26 @@ function isInstallmentPurchase(
   row: TransactionTableRow,
 ): row is InstallmentPurchaseRow {
   return "itemType" in row && row.itemType === "installment_purchase";
+}
+
+function canDelete(row: TransactionTableRow): boolean {
+  return !isInstallmentPurchase(row) || row.sync?.createdBySync === true;
+}
+
+function deleteQuestion(
+  row: TransactionTableRow,
+  amountText: string,
+): ReactNode {
+  if (isInstallmentPurchase(row)) return DELETE_PLAN_CONFIRMATION;
+  return (
+    <>
+      Excluir{" "}
+      <strong>
+        &quot;{row.description} · {amountText}&quot;
+      </strong>
+      ? Isso não dá pra desfazer.
+    </>
+  );
 }
 
 /** Same rule as the db `needsReview` helper. */
@@ -246,10 +269,20 @@ export function TransactionsTable({
     patchRow(row.id, { description: draft });
   }
 
-  function removeRow(row: TransactionListItem) {
+  function removeRow(row: TransactionTableRow) {
     setConfirmingId(null);
     setError(null);
     startTransition(async () => {
+      if (isInstallmentPurchase(row)) {
+        const result = await deleteSyncedPlanAction(row.id);
+        if (result.status === "success") {
+          toast.success(result.message);
+        } else if (result.status === "error") {
+          setError(result.message);
+          toast.error(result.message);
+        }
+        return;
+      }
       const formData = new FormData();
       formData.set("transactionId", row.id);
       const result = await deleteTransactionAction(formData);
@@ -617,15 +650,11 @@ export function TransactionsTable({
               ? `installment-purchase-${row.id}`
               : `transaction-${row.id}`;
 
-            if (!isInstallmentPurchase(row) && confirmingId === row.id) {
+            if (confirmingId === row.id) {
               return (
                 <div key={key} className="ff-row-confirm">
                   <span className="ff-row-confirm__text">
-                    Excluir{" "}
-                    <strong>
-                      &quot;{row.description} · {amount.text}&quot;
-                    </strong>
-                    ? Isso não dá pra desfazer.
+                    {deleteQuestion(row, amount.text)}
                   </span>
                   <button
                     type="button"
@@ -660,7 +689,10 @@ export function TransactionsTable({
                 >
                   {formatDayMonth(rowDate(row))}
                 </span>
-                <span style={{ minWidth: 0 }}>{descriptionCell(row)}</span>
+                <div style={{ minWidth: 0 }}>
+                  {descriptionCell(row)}
+                  <SyncLabels sync={row.sync} />
+                </div>
                 <span
                   style={{
                     overflow: "hidden",
@@ -688,31 +720,31 @@ export function TransactionsTable({
                       {row.installmentCount}x
                     </span>
                   ) : (
-                    <>
-                      <button
-                        type="button"
-                        className="ff-iconbtn"
-                        title="editar"
-                        aria-label={`Editar ${row.description}`}
-                        onClick={() => {
-                          setEditingId(row.id);
-                          setDraft(row.description);
-                        }}
-                      >
-                        <IconPencil size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className="ff-iconbtn ff-iconbtn--danger"
-                        title="excluir"
-                        aria-label={`Excluir ${row.description}`}
-                        disabled={isSaving}
-                        onClick={() => setConfirmingId(row.id)}
-                      >
-                        <IconTrash size={14} />
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      className="ff-iconbtn"
+                      title="editar"
+                      aria-label={`Editar ${row.description}`}
+                      onClick={() => {
+                        setEditingId(row.id);
+                        setDraft(row.description);
+                      }}
+                    >
+                      <IconPencil size={14} />
+                    </button>
                   )}
+                  {canDelete(row) ? (
+                    <button
+                      type="button"
+                      className="ff-iconbtn ff-iconbtn--danger"
+                      title="excluir"
+                      aria-label={`Excluir ${row.description}`}
+                      disabled={isSaving}
+                      onClick={() => setConfirmingId(row.id)}
+                    >
+                      <IconTrash size={14} />
+                    </button>
+                  ) : null}
                 </span>
               </TableRow>
             );
@@ -783,15 +815,12 @@ export function TransactionsTable({
                       ? ` · ${installmentSummary(row)}`
                       : ""}
                   </div>
+                  <SyncLabels sync={row.sync} />
 
-                  {!isInstallmentPurchase(row) && confirmingId === row.id ? (
+                  {confirmingId === row.id ? (
                     <div className="ff-rowcard__panel">
                       <span className="ff-row-confirm__text">
-                        Excluir{" "}
-                        <strong>
-                          &quot;{row.description} · {amount.text}&quot;
-                        </strong>
-                        ? Isso não dá pra desfazer.
+                        {deleteQuestion(row, amount.text)}
                       </span>
                       <div style={{ display: "flex", gap: 8 }}>
                         <button
@@ -832,7 +861,7 @@ export function TransactionsTable({
                         >
                           fechar
                         </button>
-                        {isInstallmentPurchase(row) ? null : (
+                        {canDelete(row) ? (
                           <button
                             type="button"
                             className="ff-btn ff-btn--ghost-sm"
@@ -841,7 +870,7 @@ export function TransactionsTable({
                           >
                             excluir
                           </button>
-                        )}
+                        ) : null}
                       </div>
                     </div>
                   ) : pending ? (
