@@ -51,7 +51,7 @@ export function OfxCheckForm({
   }
 
   return (
-    <details>
+    <details className="ff-pluggy__ofx">
       <summary>Conferir fatura com OFX</summary>
       <form onSubmit={submit}>
         <div className="ff-form-grid">
@@ -135,9 +135,9 @@ function Entries({
   return (
     <>
       <h3 className="ff-name">{title}</h3>
-      <ul>
+      <ul className="ff-pluggy__entries">
         {rows.map((row, index) => (
-          <li key={index} className="ff-conflict__text">
+          <li key={index}>
             <span>
               {row.occurredOn.split("-").reverse().join("/")} ·{" "}
               {row.description}

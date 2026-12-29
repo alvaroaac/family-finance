@@ -1267,6 +1267,23 @@ function applyOperations(
     };
   }
 
+  function release(key: "transaction_id" | "installment_id", id: unknown) {
+    const old = records.find(
+      (r) =>
+        r[key] === id &&
+        r.missing_since &&
+        r.pluggy_account_id === pluggy_account_id,
+    );
+    if (old) removeRow(records, old);
+    return old?.applied_occurred_on ?? null;
+  }
+  function updateTotal(g: Row) {
+    const rows = parcels.filter((i) => i.installment_group_id === g.id);
+    const sum = rows.reduce((n, i) => n + Number(i.amount_cents), 0);
+    const first = Math.min(...rows.map((i) => Number(i.number)));
+    g.total_amount_cents = sum + (first - 1) * Math.round(sum / rows.length);
+  }
+
   function writeTransaction(
     op: Extract<Op, { type: "create_transaction" | "link_transaction" }>,
     e: Entry,
@@ -1287,9 +1304,19 @@ function applyOperations(
       r.applied_occurred_on = e.occurredOn;
     } else {
       const t = transactions.find(
-        (t) => sameCard(t) && t.kind === e.kind && t.id === op.transactionId,
+        (t) =>
+          sameCard(t) &&
+          t.kind === e.kind &&
+          t.id === op.transactionId &&
+          Math.abs(Number(t.amount_cents) - e.amountCents) <= 10 &&
+          Math.abs(
+            Date.parse(String(t.occurred_on)) - Date.parse(e.occurredOn),
+          ) <=
+            5 * 86400000,
       );
-      check(t && !records.some((r) => r.transaction_id === t.id));
+      check(t);
+      r.applied_occurred_on = release("transaction_id", t.id);
+      check(!records.some((r) => r.transaction_id === t.id));
       row = t;
     }
     row.invoice_month = row.bank_invoice_month = e.billMonth;
@@ -1315,6 +1342,13 @@ function applyOperations(
         ),
     );
     const peers = parcels.filter((i) => i.installment_group_id === group.id);
+    const row = insert(parcels, {
+      ...copyDetails(group),
+      number,
+      installment_group_id: group.id,
+      amount_cents: e.amountCents,
+      installment_count: count,
+    });
     if (
       op.type !== "add_parcel" ||
       peers.some((p) =>
@@ -1327,20 +1361,9 @@ function applyOperations(
       )
     ) {
       r.applied_occurred_on = group.purchased_on;
-      if (
-        op.type === "add_parcel" &&
-        !peers.some((p) => Number(p.number) > number)
-      )
-        group.total_amount_cents =
-          Number(group.total_amount_cents) + e.amountCents;
+      if (op.type === "add_parcel") updateTotal(group);
     }
-    return insert(parcels, {
-      ...copyDetails(group),
-      number,
-      installment_group_id: group.id,
-      amount_cents: e.amountCents,
-      installment_count: count,
-    });
+    return row;
   }
 
   function newGroup(
@@ -1357,6 +1380,7 @@ function applyOperations(
           t.id === op.transactionId &&
           t.amount_cents === op.totalAmountCents,
       );
+      if (converted) release("transaction_id", converted.id);
       check(
         converted &&
           !records.some((r) => r.transaction_id === op.transactionId),
@@ -1424,7 +1448,9 @@ function applyOperations(
               i.number === number &&
               i.installment_count === count,
           );
-          check(parcel && !records.some((r) => r.installment_id === parcel.id));
+          check(parcel);
+          r.applied_occurred_on = release("installment_id", parcel.id);
+          check(!records.some((r) => r.installment_id === parcel.id));
           group = groupFor(parcel.installment_group_id);
           check(group);
           row = parcel;
@@ -1489,9 +1515,7 @@ function applyOperations(
     if (g) {
       if (!parcels.some((i) => i.installment_group_id === g.id))
         removeRow(groups, g);
-      else if (r.applied_occurred_on)
-        g.total_amount_cents =
-          Number(g.total_amount_cents) - Number(row.amount_cents);
+      else if (r.applied_occurred_on) updateTotal(g);
     }
     return true;
   }
@@ -1518,12 +1542,8 @@ function applyOperations(
     if (!changed) return false;
     if (row && (!r.installment_id || g)) {
       if (row.amount_cents === r.applied_amount_cents) {
-        if (g && r.applied_occurred_on)
-          g.total_amount_cents =
-            Number(g.total_amount_cents) +
-            op.entry.amountCents -
-            Number(row.amount_cents);
         row.amount_cents = r.applied_amount_cents = op.entry.amountCents;
+        if (g && r.applied_occurred_on) updateTotal(g);
       }
       if (g) row.due_month = op.entry.billMonth;
       else {

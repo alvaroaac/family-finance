@@ -434,12 +434,17 @@ function reconcilePurchases(
 
 export function reconcile(input: {
   entries: BankEntry[];
+  // Every ID the bank returned, including rows the transform skipped.
+  present: Set<string>;
+  // Only a settled item with a fully readable list proves that a purchase left
+  // the bank. During a refresh, the list may be temporarily short.
+  complete: boolean;
   records: StoredRecord[];
   appEntries: AppEntry[];
   appPlans: AppPlan[];
   windowStart: string;
 }): Operation[] {
-  const { appEntries, appPlans, windowStart } = input;
+  const { present, complete, appEntries, appPlans, windowStart } = input;
   const records = [...input.records].sort((a, b) => a.id.localeCompare(b.id));
   const unseen = new Map(
     input.entries.map((entry) => [entry.pluggyTransactionId, entry]),
@@ -451,7 +456,11 @@ export function reconcile(input: {
   for (const record of records) {
     const entry = unseen.get(record.pluggyTransactionId);
     if (!entry) {
-      if (record.occurredOn >= windowStart) vanished.push(record);
+      if (
+        !present.has(record.pluggyTransactionId) &&
+        record.occurredOn >= windowStart
+      )
+        vanished.push(record);
       continue;
     }
     current.set(record, entry);
@@ -482,6 +491,7 @@ export function reconcile(input: {
   );
   const groups = groupPurchases(records, current, remaining, ambiguous);
   operations.push(...reconcilePurchases(groups, appEntries, appPlans));
+  if (!complete) return operations;
   for (const record of vanished) {
     if (!record.missing && !pairs.has(record))
       operations.push({ type: "missing", recordId: record.id });

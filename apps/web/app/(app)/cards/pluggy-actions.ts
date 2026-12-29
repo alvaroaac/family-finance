@@ -11,12 +11,13 @@ import {
   getPluggyConnection,
   verifyPluggyRecords,
 } from "@family-finance/db";
-import { currentHouseholdDate } from "@family-finance/domain";
+import { addMonthsYm, currentHouseholdDate } from "@family-finance/domain";
 import { decodeOfx, nubankOfxAdapter } from "@family-finance/importers";
 import {
   checkOfx,
   MAX_OFX_BYTES,
   OFX_CHECK_ERROR,
+  OFX_PERIOD_ERROR,
   OFX_READ_ERROR,
 } from "../../../lib/pluggy/ofx-check";
 import { requireAuthorizedUser } from "../../../lib/auth";
@@ -114,6 +115,8 @@ async function execute<T>(
     console.error(
       "[web] pluggy action failed:",
       error instanceof PluggySyncError ? error.code : (error as Error)?.name,
+      // The database's error code, when there is one.
+      (error as Error)?.cause ?? "",
       fallback,
     );
     return {
@@ -229,17 +232,23 @@ const ofxFile = z
       ].includes(file.type),
   );
 
-async function readOfx(file: File) {
+async function readOfx(file: File, billMonth: string) {
+  let parsed;
   try {
     const bytes = new Uint8Array(await ofxFile.parse(file).arrayBuffer());
     if (!bytes.includes(0)) {
-      const { rows, errors } = await nubankOfxAdapter.parse(decodeOfx(bytes));
-      if (!errors.length && rows.length) return rows;
+      parsed = await nubankOfxAdapter.parse(decodeOfx(bytes));
     }
   } catch {
     // File and parser exceptions can contain private data.
   }
-  throw new OfxCheckError(OFX_READ_ERROR);
+  if (!parsed?.statement || parsed.errors.length || !parsed.rows.length)
+    throw new OfxCheckError(OFX_READ_ERROR);
+  // The bank's period ends when the bill closes or around its due date.
+  const { referenceMonth } = parsed.statement;
+  if (![billMonth, addMonthsYm(billMonth, 1)].includes(referenceMonth))
+    throw new OfxCheckError(OFX_PERIOD_ERROR);
+  return parsed.rows;
 }
 
 function billReport(result: ReturnType<typeof checkOfx>) {
@@ -296,7 +305,7 @@ export async function checkClosedBillAction(
     if (!bill.summary.closed)
       throw new OfxCheckError("Só dá para conferir uma fatura fechada.");
 
-    const rows = await readOfx(file);
+    const rows = await readOfx(file, month);
     const entries = await getPluggyBillEntries(
       client,
       householdId,

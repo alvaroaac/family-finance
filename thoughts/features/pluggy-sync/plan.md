@@ -62,7 +62,7 @@ Nothing reaches production until you say so at each step in Task 9: opening the 
 label: Bill payment text
 statement: Pluggy describes a bill payment on this card as "Pagamento recebido", like the OFX does.
 quote: activating after the preview
-context: Not checked. The preview shows how many payments were skipped and how many refunds were found, so a wrong guess is visible before anything is saved.
+context: Checked on 2026-12-29 against the real card since July: all 19 payments read exactly "Pagamento recebido", and the other 7 credits have refund wording.
 ```
 
 ```assumption id=vercel-time
@@ -99,7 +99,7 @@ GPT-6.1 Sol at high effort replaces Astra if the weekly Codex limit runs low. Ta
 - Sync is available to one household: the one whose ID equals `PLUGGY_HOUSEHOLD_ID`. For any other household, or when a variable is missing, the panel is not rendered and every Pluggy action refuses.
 - Sync never changes category, subcategory, description or responsibility after an entry exists.
 - Migrations are re-runnable, following the guarded style of `202610070000_card_bill_closing_and_payments.sql`. Security-definer functions set `search_path = public, pg_temp`, use the membership gate from migration 0019, and are revoked from `public` and `anon`.
-- Money is integer cents. Dates use São Paulo time through `packages/domain/src/calendar.ts`.
+- Money is integer cents. Dates use São Paulo time through `packages/domain/src/calendar.ts`. Pluggy's times are UTC, so an evening purchase carries the next day's UTC date. A time of exactly midnight UTC is a plain date and stays as it is.
 - User-facing copy is pt-BR, exactly as written here.
 - Each task is done when its Verify commands and `pnpm typecheck` pass.
 
@@ -449,7 +449,7 @@ Connecting:
 
 Syncing:
 
-- Transactions are requested from the first day of the month two months before the later of `start_bill_month` and the previous calendar month. That date is `windowStart`.
+- Transactions are requested from the first day of the month two months before the later of `start_bill_month` and the previous calendar month. That date is `windowStart`. The request itself starts five days earlier, so an entry on the first day never looks deleted.
 - The preview takes no lock, writes nothing and does not call the AI.
 - A real sync runs in this order: lock, fetch, transform, reconcile, categorise, apply. AI time is capped at 60 seconds in total, with the run ID as `budgetKey`.
 - A second press while one is running returns "Já existe uma sincronização em andamento."

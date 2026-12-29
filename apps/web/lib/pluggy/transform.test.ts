@@ -25,11 +25,16 @@ function row(
   };
 }
 
-function transform(transactions: PluggyTransaction[], creditCardId = card) {
+function transform(
+  transactions: PluggyTransaction[],
+  creditCardId = card,
+  knownIds: string[] = [],
+) {
   return transformCardTransactions({
     transactions,
     creditCardId,
     startBillMonth: "2030-12",
+    knownIds: new Set(knownIds),
     bills: [
       { id: "closed", dueDate: "2031-02-01T00:00:00" },
       { id: "old", dueDate: "2030-12-15T12:00:00Z" },
@@ -63,6 +68,30 @@ describe("transformCardTransactions", () => {
         status: "POSTED",
       }),
     );
+  });
+
+  it.each([
+    ["2030-12-02T01:30:00.000Z", "2030-12-01"],
+    ["2030-12-02T02:59:59.000Z", "2030-12-01"],
+    ["2030-12-02T03:00:00.000Z", "2030-12-02"],
+    ["2030-12-02T00:00:00.000Z", "2030-12-02"],
+    ["2030-12-02", "2030-12-02"],
+  ])("reads %s as the São Paulo day %s", (date, day) => {
+    const { entries } = transform([
+      row("single", { date }),
+      row("parcel", {
+        creditCardMetadata: {
+          billForecastDate: forecast,
+          installmentNumber: 1,
+          totalInstallments: 2,
+          purchaseDate: date,
+        },
+      }),
+    ]);
+    const entry = (id: string) =>
+      entries.find((e) => e.pluggyTransactionId === id);
+    expect(entry("single")?.occurredOn).toBe(day);
+    expect(entry("parcel")?.installment?.purchasedOn).toBe(day);
   });
 
   it("keeps the refund of a parcel as a single credit outside the plan", () => {
@@ -171,6 +200,17 @@ describe("transformCardTransactions", () => {
 });
 
 describe("openBillMonth", () => {
+  it("keeps a saved entry that moved to a bill before the start", () => {
+    const moved = ["known", "new"].map((id) =>
+      row(id, { creditCardMetadata: { billId: "old" } }),
+    );
+    const { entries, skipped } = transform(moved, card, ["known"]);
+    expect(entries).toMatchObject([
+      { pluggyTransactionId: "known", billMonth: "2030-11" },
+    ]);
+    expect(skipped.beforeStart).toBe(1);
+  });
+
   it("uses only the earliest pending forecast and crosses the year boundary", () => {
     const ignored = [
       row("closed", {

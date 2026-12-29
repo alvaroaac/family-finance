@@ -125,8 +125,9 @@ beforeEach(() => {
     IMPORT_SUGGESTION_SHARED_SECRET: "s".repeat(32),
   };
   db.findCategoriesByHousehold.mockResolvedValue([
-    { id: "food", name: "Categoria A" },
-    { id: "home-goods", name: "Categoria B" },
+    { id: "food", name: "Categoria A", kind: "expense" },
+    { id: "home-goods", name: "Categoria B", kind: "expense" },
+    { id: "salary", name: "Categoria C", kind: "income" },
   ]);
   db.findSubcategoriesByCategory.mockImplementation(
     async (_client, _householdId, categoryId: string) =>
@@ -266,5 +267,14 @@ describe("suggestCategories", () => {
     remember(merchant(0), "archived");
 
     expect((await suggest(rows(merchant(0)))).size).toBe(0);
+  });
+
+  it("never gives an expense an income category, from memory or from the AI", async () => {
+    remember(merchant(0), "salary");
+    stubService(async (body) =>
+      reply(body, { categoryId: "salary", subcategoryId: null }),
+    );
+
+    expect((await suggest(rows(merchant(0), merchant(1)))).size).toBe(0);
   });
 });

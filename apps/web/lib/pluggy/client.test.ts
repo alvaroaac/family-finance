@@ -329,6 +329,7 @@ describe("createPluggyClient", () => {
       bills: [],
       creditCardId: "card",
       startBillMonth: "2030-12",
+      knownIds: new Set(),
     });
     expect(result.entries).toMatchObject([
       { pluggyTransactionId: transaction.id },

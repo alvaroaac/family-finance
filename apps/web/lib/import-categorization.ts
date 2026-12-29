@@ -18,6 +18,7 @@ import {
   listActiveCategorizationMemory,
   listSourceCategoryMappings,
   type AppSupabaseClient,
+  type CategoryKind,
   type ImportSource as DbImportSource,
 } from "@family-finance/db";
 
@@ -83,14 +84,18 @@ export async function loadCategorization(
   client: AppSupabaseClient,
   householdId: string,
   source?: CategorizationImportSource,
+  kind?: CategoryKind,
 ) {
-  const [categories, memoryRows, sourceMappingRows] = await Promise.all([
+  const [allCategories, memoryRows, sourceMappingRows] = await Promise.all([
     findCategoriesByHousehold(client, householdId),
     listActiveCategorizationMemory(client, householdId),
     source === undefined
       ? []
       : listSourceCategoryMappings(client, householdId, SOURCE_TO_DB[source]),
   ]);
+  const categories = allCategories.filter(
+    (category) => kind === undefined || category.kind === kind,
+  );
   const subcategories = (
     await Promise.all(
       categories.map((category) =>
@@ -206,6 +211,8 @@ export async function suggestCategories(input: {
   const { catalog, memoryEntries } = await loadCategorization(
     client,
     householdId,
+    undefined,
+    "expense",
   );
   const plan = planCategorizationBatch(
     input.rows.map(({ key, ...row }) => ({

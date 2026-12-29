@@ -295,45 +295,26 @@ async function loadCard(
   return { rows, ...appState(rows, records) };
 }
 
-// Only a settled item with a fully readable list proves that a purchase left
-// the bank. During a refresh, the list may be temporarily short.
-function protectSkipped(
-  operations: Operation[],
-  transactions: PluggyTransaction[],
-  records: PluggyRecordRow[],
-  settled: boolean,
-) {
-  const malformed = transactions.includes(null);
-  const present = new Set(transactions.map((tx) => tx?.id));
-  const ids = new Map(records.map((r) => [r.id, r.pluggy_transaction_id]));
-  return operations.filter(
-    (op) =>
-      op.type !== "missing" ||
-      (settled && !malformed && !present.has(ids.get(op.recordId))),
-  );
-}
-
 async function prepare(context: BankContext, source: Connection) {
   const { connection, account, card } = source;
   const { client, householdId, clientId, clientSecret } = context;
   const bank = await createPluggyClient({ clientId, clientSecret });
   const item = await checkItem(bank, connection.item_id);
   const windowStart = syncWindowStart(account.start_bill_month);
-  const [bills, transactions] = await Promise.all([
+  // Fetch a few days more than the window, so a record on its first day never
+  // looks deleted because of how the bank reads the date bound.
+  const [bills, transactions, records] = await Promise.all([
     bank.bills(account.pluggy_account_id),
-    bank.transactions(account.pluggy_account_id, windowStart),
+    bank.transactions(account.pluggy_account_id, fiveDaysBefore(windowStart)),
+    getPluggyRecords(client, householdId, account.pluggy_account_id),
   ]);
   const { entries, skipped } = transformCardTransactions({
     transactions,
     bills,
     creditCardId: card.id,
     startBillMonth: account.start_bill_month,
+    knownIds: new Set(records.map((r) => r.pluggy_transaction_id)),
   });
-  const records = await getPluggyRecords(
-    client,
-    householdId,
-    account.pluggy_account_id,
-  );
   const { rows, appEntries, appPlans } = await loadCard(
     context,
     source,
@@ -343,6 +324,10 @@ async function prepare(context: BankContext, source: Connection) {
   );
   const operations = reconcile({
     entries,
+    present: new Set(transactions.flatMap((tx) => tx?.id ?? [])),
+    complete:
+      item.status.trim().toUpperCase() === "UPDATED" &&
+      !transactions.includes(null),
     records: records.map(storedRecord),
     appEntries,
     appPlans,
@@ -352,12 +337,7 @@ async function prepare(context: BankContext, source: Connection) {
     records,
     entries,
     rows,
-    operations: protectSkipped(
-      operations,
-      transactions,
-      records,
-      item.status.trim().toUpperCase() === "UPDATED",
-    ),
+    operations,
     bankUpdatedAt: item.lastUpdatedAt ?? null,
     consentExpiresAt: item.consentExpiresAt ?? null,
     stats: {
@@ -713,7 +693,8 @@ async function conflictState(
   const { appEntries, appPlans } = await loadCard(
     { client, householdId },
     source,
-    records,
+    // A purchase that left the bank can be linked again to its replacement.
+    records.filter((r) => r.missing_since === null),
     entries,
     earliest,
   );

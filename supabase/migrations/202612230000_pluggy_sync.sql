@@ -333,6 +333,26 @@ language sql stable set search_path = public, pg_temp as $$
     g.responsibility_scope, g.responsible_user_id)::text, 'UTF8')), 'hex')
 $$;
 
+-- A purchase that left the bank keeps its entry when the user edited or
+-- confirmed it. Linking its replacement drops the old record, and returns the
+-- date that marks the entry as created by a sync.
+create or replace function _pluggy_release(a pluggy_accounts, old_transaction_id uuid, old_installment_id uuid)
+returns date language sql set search_path = public, pg_temp as $$
+  delete from pluggy_records where pluggy_account_id = a.pluggy_account_id and missing_since is not null
+    and (transaction_id = old_transaction_id or installment_id = old_installment_id)
+  returning applied_occurred_on
+$$;
+
+-- Same estimate as planTotal in reconcile.ts: parcels before the first known
+-- one count as the average, and later gaps stay out until the bank sends them.
+create or replace function _pluggy_group_total(target_group_id uuid) returns void
+language sql set search_path = public, pg_temp as $$
+  update installment_groups set updated_at = now(), total_amount_cents = (
+    select sum(amount_cents) + (min(number) - 1) * round(sum(amount_cents)::numeric / count(*))
+    from installments where installment_group_id = target_group_id
+  ) where id = target_group_id
+$$;
+
 create or replace function _pluggy_transaction(a pluggy_accounts, r pluggy_records, op jsonb)
 returns pluggy_records language plpgsql set search_path = public, pg_temp as $$
 declare
@@ -352,10 +372,13 @@ begin
     update transactions set bank_invoice_month = r.bill_month, updated_at = now()
     where id = (op->>'transactionId')::uuid and household_id = a.household_id
       and credit_card_id = a.credit_card_id and kind = r.kind
+      -- The entry may have been edited since it was matched.
+      and abs(amount_cents - r.amount_cents) <= 10 and abs(occurred_on - r.occurred_on) <= 5
     returning * into t;
     if not found then
       raise exception 'Invalid transaction link' using errcode = '22023';
     end if;
+    r.applied_occurred_on := _pluggy_release(a,t.id,null);
   end if;
   r.transaction_id := t.id;
   if t.amount_cents = r.amount_cents then r.applied_amount_cents := t.amount_cents; end if;
@@ -373,7 +396,8 @@ begin
     select * into t from transactions where id = (op->>'transactionId')::uuid
       and household_id = a.household_id and credit_card_id = a.credit_card_id and kind = 'expense'
       and amount_cents = (op->>'totalAmountCents')::bigint for update;
-    if not found or exists(select from pluggy_records where transaction_id = t.id) then
+    if t.id is not null then perform _pluggy_release(a,t.id,null); end if;
+    if t.id is null or exists(select from pluggy_records where transaction_id = t.id) then
       raise exception 'Invalid conversion' using errcode = '22023';
     end if;
   else
@@ -411,6 +435,7 @@ begin
     if not found then
       raise exception 'Invalid parcel link' using errcode = '22023';
     end if;
+    r.applied_occurred_on := _pluggy_release(a,null,i.id);
   else
     if action = 'add_parcel' then
       select * into g from installment_groups where id = (op->>'groupId')::uuid
@@ -432,13 +457,7 @@ begin
         and rec.pluggy_account_id = a.pluggy_account_id
     ) then
       r.applied_occurred_on := g.purchased_on;
-      -- The original total already includes estimates for earlier gaps.
-      if action = 'add_parcel' and not exists (
-        select from installments where installment_group_id = g.id and number > i.number
-      ) then
-        update installment_groups set total_amount_cents = total_amount_cents + i.amount_cents,
-          updated_at = now() where id = g.id;
-      end if;
+      if action = 'add_parcel' then perform _pluggy_group_total(g.id); end if;
     end if;
   end if;
   r.installment_id := i.id;
@@ -541,6 +560,7 @@ declare
   i installments;
   g installment_groups;
   pristine boolean;
+  recalculate boolean := false;
 begin
   if op->>'type' = 'update' and r.pluggy_transaction_id is distinct from previous.pluggy_transaction_id then
     raise exception 'Transaction ID mismatch' using errcode = '22023';
@@ -577,15 +597,13 @@ begin
     if found then
       pristine := _pluggy_fingerprint(i,g) = r.applied_fingerprint;
       if i.amount_cents = r.applied_amount_cents and i.amount_cents <> r.amount_cents then
-        if r.applied_occurred_on is not null then
-          update installment_groups set total_amount_cents = total_amount_cents + (r.amount_cents - i.amount_cents),
-            updated_at = now() where id = g.id;
-        end if;
         i.amount_cents := r.amount_cents;
         r.applied_amount_cents := r.amount_cents;
+        recalculate := r.applied_occurred_on is not null;
       end if;
       update installments set amount_cents = i.amount_cents, due_month = r.bill_month,
         updated_at = now() where id = i.id returning * into i;
+      if recalculate then perform _pluggy_group_total(g.id); end if;
       if pristine then r.applied_fingerprint := _pluggy_fingerprint(i,g); end if;
     end if;
   end if;
@@ -625,8 +643,7 @@ begin
         if not exists(select from installments where installment_group_id = g.id) then
           delete from installment_groups where id = g.id;
         elsif r.applied_occurred_on is not null then
-          update installment_groups set total_amount_cents = total_amount_cents - i.amount_cents,
-            updated_at = now() where id = g.id;
+          perform _pluggy_group_total(g.id);
         end if;
         removed := true;
       end if;
@@ -726,6 +743,7 @@ declare
   _pluggy_require_member(uuid), _pluggy_lock_run(uuid,uuid),
   _pluggy_facts(pluggy_records,jsonb), _pluggy_save(pluggy_records),
   _pluggy_fingerprint(transactions), _pluggy_fingerprint(installments,installment_groups),
+  _pluggy_release(pluggy_accounts,uuid,uuid), _pluggy_group_total(uuid),
   _pluggy_transaction(pluggy_accounts,pluggy_records,jsonb),
   _pluggy_new_group(pluggy_accounts,pluggy_records,jsonb),
   _pluggy_parcel(pluggy_accounts,pluggy_records,jsonb,installment_groups),

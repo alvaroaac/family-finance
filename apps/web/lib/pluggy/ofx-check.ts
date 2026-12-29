@@ -2,6 +2,8 @@ import type { NormalizedImportRow } from "@family-finance/importers";
 
 export const MAX_OFX_BYTES = 1024 * 1024;
 export const OFX_READ_ERROR = "Não foi possível ler o arquivo OFX.";
+export const OFX_PERIOD_ERROR =
+  "Esse arquivo OFX é de outra fatura. Escolha o arquivo do mês certo.";
 export const OFX_CHECK_ERROR = "Não foi possível conferir a fatura.";
 
 export type AppBillEntry = Pick<

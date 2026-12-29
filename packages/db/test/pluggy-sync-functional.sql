@@ -349,6 +349,27 @@ begin
   perform pg_temp.sync(jsonb_build_array(pg_temp.op('update',pg_temp.entry('close') ||
     '{"status":"POSTED"}',jsonb_build_object('recordId',r.id))));
   perform pg_temp.check_sync((select amount_cents=426 from transactions where id=t),'preserve differing linked amount');
+
+  -- The entry was edited after it was matched.
+  insert into transactions(household_id,credit_card_id,kind,description,amount_cents,occurred_on,created_by_user_id)
+    values(a.household_id,a.credit_card_id,'expense','Edited',432,'2091-02-10',auth.uid()) returning id into t;
+  perform pg_temp.reject_op(pg_temp.op('link_transaction',pg_temp.entry('stale'),jsonb_build_object('transactionId',t)));
+  update transactions set amount_cents=431,occurred_on='2091-02-04' where id=t;
+  perform pg_temp.reject_op(pg_temp.op('link_transaction',pg_temp.entry('stale'),jsonb_build_object('transactionId',t)));
+  update transactions set occurred_on='2091-02-05' where id=t;
+  perform pg_temp.sync(jsonb_build_array(pg_temp.op('link_transaction',pg_temp.entry('stale'),
+    jsonb_build_object('transactionId',t))));
+
+  -- A purchase the bank dropped and sent again under another ID.
+  perform pg_temp.sync(jsonb_build_array(pg_temp.op('create_transaction',pg_temp.entry('left'))));
+  select * into strict r from pluggy_records where pluggy_transaction_id='left';
+  perform pluggy_verify_records(a.household_id,array[r.id],'user');
+  perform pg_temp.sync(jsonb_build_array(jsonb_build_object('type','missing','recordId',r.id)));
+  perform pg_temp.sync(jsonb_build_array(pg_temp.op('link_transaction',pg_temp.entry('back'),
+    jsonb_build_object('transactionId',r.transaction_id))));
+  perform pg_temp.check_sync(not exists(select from pluggy_records where id=r.id)
+    and (select transaction_id=r.transaction_id and applied_occurred_on='2091-02-10' and missing_since is null
+      from pluggy_records where pluggy_transaction_id='back'),'relink returned purchase');
 end $$;
 
 do $$
@@ -469,6 +490,20 @@ begin
       from installments i join pluggy_records rec on rec.installment_id=i.id where rec.plan_key='convert'),
     'convert typed entry');
   perform pg_temp.check_sync(pg_temp.sync(ops,false)->>'linked'='0','conversion replay');
+  perform pg_temp.reject_op(jsonb_build_object('type','convert_transaction',
+    'entries',jsonb_build_array(pg_temp.entry('x1','absent',1)),'transactionId',t,'totalAmountCents',1263));
+
+  -- Parcels 1 and 3 have a gap between them. Only parcels before the first one
+  -- are estimated, whatever the order they arrive in.
+  perform pg_temp.sync(jsonb_build_array(jsonb_build_object('type','create_plan',
+    'entries',jsonb_build_array(pg_temp.entry('gap3','gap',3)),'totalAmountCents',1263,
+    'category','{"categoryId":null,"subcategoryId":null}'::jsonb)));
+  select i.installment_group_id into strict g from installments i
+    join pluggy_records rec on rec.installment_id=i.id where rec.pluggy_transaction_id='gap3';
+  perform pg_temp.sync(jsonb_build_array(pg_temp.op('add_parcel',pg_temp.entry('gap1','gap',1),jsonb_build_object('groupId',g))));
+  perform pg_temp.check_sync((select total_amount_cents=842 from installment_groups where id=g),'total with a gap');
+  perform pg_temp.sync(jsonb_build_array(pg_temp.op('add_parcel',pg_temp.entry('gap2','gap',2),jsonb_build_object('groupId',g))));
+  perform pg_temp.check_sync((select total_amount_cents=1263 from installment_groups where id=g),'total after the gap closes');
 
   entries := jsonb_build_array(pg_temp.entry('del1','delete',1),pg_temp.entry('del2','delete',2));
   perform pg_temp.sync(jsonb_build_array(jsonb_build_object('type','create_plan','entries',entries,
@@ -481,6 +516,12 @@ begin
     '{"amountCents":615}',jsonb_build_object('recordId',r.id))));
   perform pg_temp.check_sync((select amount_cents=500 from installments where id=r.installment_id)
     and (select total_amount_cents=1263 from installment_groups where id=g),'preserve edited parcel');
+  perform pg_temp.sync(jsonb_build_array(jsonb_build_object('type','missing','recordId',r.id)));
+  perform pg_temp.sync(jsonb_build_array(pg_temp.op('link_parcel',pg_temp.entry('del1b','delete',1),
+    jsonb_build_object('installmentId',r.installment_id))));
+  perform pg_temp.check_sync(not exists(select from pluggy_records where id=r.id)
+    and (select installment_id=r.installment_id and applied_occurred_on is not null
+      from pluggy_records where pluggy_transaction_id='del1b'),'relink returned parcel');
   update installment_groups set purchase_description='My purchase' where id=g;
   perform pg_temp.sync(jsonb_build_array(jsonb_build_object('type','missing','recordId',
     (select id from pluggy_records where pluggy_transaction_id='del2'))));

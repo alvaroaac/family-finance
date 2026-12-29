@@ -163,7 +163,8 @@ export async function connectPluggy(
   args: Functions["pluggy_connect"]["Args"],
 ) {
   const { data, error } = await client.rpc("pluggy_connect", args);
-  if (error || !data) throw new Error("Pluggy connection failed");
+  if (error || !data)
+    throw new Error("Pluggy connection failed", { cause: error?.code });
   return data;
 }
 
@@ -174,7 +175,7 @@ export async function beginPluggySync(
   const { data, error } = await client.rpc("pluggy_begin_sync", {
     target_connection_id: connectionId,
   });
-  if (error) throw new Error("Pluggy lock failed");
+  if (error) throw new Error("Pluggy lock failed", { cause: error?.code });
   return data;
 }
 
@@ -189,7 +190,8 @@ export async function applyPluggySync(
     target_run_id: runId,
     payload,
   });
-  if (error || !data) throw new Error("Pluggy apply failed");
+  if (error || !data)
+    throw new Error("Pluggy apply failed", { cause: error?.code });
   return data;
 }
 
@@ -204,7 +206,7 @@ export async function failPluggySync(
     target_run_id: runId,
     error_code: code,
   });
-  if (error) throw new Error("Pluggy release failed");
+  if (error) throw new Error("Pluggy release failed", { cause: error?.code });
 }
 
 export async function verifyPluggyRecords(

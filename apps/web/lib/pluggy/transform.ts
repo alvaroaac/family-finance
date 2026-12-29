@@ -1,4 +1,4 @@
-import { addMonthsYm } from "@family-finance/domain";
+import { addMonthsYm, currentHouseholdDate } from "@family-finance/domain";
 import { normalizeDescription, sha256Hex } from "@family-finance/importers";
 
 import type { PluggyBill, PluggyTransaction } from "./client";
@@ -35,6 +35,13 @@ type Transaction = NonNullable<PluggyTransaction>;
 
 // Pluggy timestamps represent calendar dates. Converting the instant to
 // São Paulo time would move midnight UTC to the preceding day.
+/** Pluggy sends UTC times; exactly midnight, or no time, is already a day. */
+function calendarDay(value: string): string {
+  return /T(?!00:00:00)/.test(value)
+    ? currentHouseholdDate(new Date(value))
+    : value.slice(0, 10);
+}
+
 function closingMonth(dueDate: string): string {
   return addMonthsYm(dueDate.slice(0, 7), -1);
 }
@@ -92,7 +99,7 @@ function installmentFor(
     return null;
   }
 
-  const purchasedOn = (metadata?.purchaseDate ?? tx.date).slice(0, 10);
+  const purchasedOn = calendarDay(metadata?.purchaseDate ?? tx.date);
   const group = [creditCardId, description, purchasedOn, count];
   // Rank each parcel number separately so the nth copy of each parcel
   // belongs to the same plan, even when earlier parcels are absent.
@@ -108,6 +115,7 @@ export function transformCardTransactions(input: {
   bills: PluggyBill[];
   creditCardId: string;
   startBillMonth: string;
+  knownIds: Set<string>;
 }): TransformResult {
   const dueDates = new Map(input.bills.map((bill) => [bill.id, bill.dueDate]));
   const entries: BankEntry[] = [];
@@ -139,7 +147,8 @@ export function transformCardTransactions(input: {
       continue;
     }
     const billMonth = closingMonth(dueDate);
-    if (billMonth < input.startBillMonth) {
+    // A saved entry follows the bank even into a bill before the start.
+    if (billMonth < input.startBillMonth && !input.knownIds.has(tx.id)) {
       skipped.beforeStart++;
       continue;
     }
@@ -151,7 +160,7 @@ export function transformCardTransactions(input: {
       status: tx.status,
       kind: tx.type === "DEBIT" ? "expense" : "income",
       amountCents,
-      occurredOn: tx.date.slice(0, 10),
+      occurredOn: calendarDay(tx.date),
       billMonth,
       description,
       descriptionKey: sha256Hex(description),

@@ -564,6 +564,7 @@ test("checks the closed bill against the bank's OFX file", async () => {
           line("ofx-3", "Mercado Pluggy A", "-50.05"),
           line("ofx-4", "Compra só no banco", "-999.00"),
         ].join("\n"),
+        `${month.replace("-", "")}28`,
       ),
       "latin1", // the file declares Windows-1252
     ),

@@ -223,6 +223,8 @@ function check(
 ) {
   const state: Input = {
     entries: [],
+    present: new Set(input.entries?.map((e) => e.pluggyTransactionId)),
+    complete: true,
     records: [],
     appEntries: [],
     appPlans: [],
@@ -826,6 +828,24 @@ describe("vanished records", () => {
       { entries: [fresh], records: [stored(old)], windowStart: "2032-02-28" },
       [{ type: "create_transaction", entry: fresh, category }],
     );
+  });
+
+  it("never replaces or removes a record the transform skipped", () => {
+    check(
+      {
+        entries: [fresh],
+        present: new Set(["old", "fresh"]),
+        records: [stored(old)],
+      },
+      [{ type: "create_transaction", entry: fresh, category }],
+    );
+  });
+
+  it("replaces IDs but removes nothing from an incomplete list", () => {
+    const lost = stored(bank("lost", { amountCents: 400 }));
+    check({ entries: [fresh], records: [stored(old), lost], complete: false }, [
+      { type: "replace_id", recordId: "record-old", entry: fresh },
+    ]);
   });
 
   it("never replaces a present record or repeats a missing mark", () => {

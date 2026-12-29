@@ -363,7 +363,7 @@ it("previews net bills and grouped counts, locks before reads, saves once and re
     f.fetch.mock.calls
       .find(([url]) => url.pathname === "/v2/transactions")![0]
       .searchParams.get("dateFrom"),
-  ).toBe("2030-05-01");
+  ).toBe("2030-04-26");
   expect(await purchases()).toMatchObject([
     {
       totalAmountCents: 3600,
@@ -582,7 +582,7 @@ it("counts plan updates once and ID-only replacements zero, preserves user edits
     value: { updated: 1 },
   });
   expect(table("transactions")[0]!.amount_cents).toBe(3333);
-  expect(await purchases()).toMatchObject([{ totalAmountCents: 3900 }]);
+  expect(await purchases()).toMatchObject([{ totalAmountCents: 4050 }]);
   f.api.rows[0] = tx("replacement", 25, { date: "2030-07-08" });
   expect(await run(connection)).toMatchObject({
     ok: true,
@@ -776,7 +776,6 @@ it("explains when a held parcel is already in the app, and lets the user delete 
   f.api.rows = [parcel(1), parcel(2)];
   await run(connection);
   const second = records().find((r) => r.installment_number === 2)!;
-  second.missing_since = "2030-07-11T10:00:00Z";
   records().push({
     ...second,
     id: randomUUID(),
@@ -799,6 +798,76 @@ it("explains when a held parcel is already in the app, and lets the user delete 
   });
   expect(await conflicts()).toHaveLength(0);
   expect(table("installments")).toHaveLength(2);
+});
+it("links a returned purchase to the entry its old charge still holds", async () => {
+  f.api.rows = [tx("old")];
+  await run(connection);
+  const old = records()[0]!;
+  await confirm([String(old.id)]);
+  f.api.rows = [];
+  await run(connection);
+  expect(records()).toMatchObject([{ missing_since: expect.any(String) }]);
+  f.api.rows = [tx("again", 23, { description: "Loja old" })];
+  expect(await run(connection)).toMatchObject({ value: { conflicts: 1 } });
+  const candidate = {
+    id: String(old.transaction_id),
+    type: "transaction" as const,
+  };
+  expect(await conflicts()).toMatchObject([{ candidates: [candidate] }]);
+  expect(
+    await resolve(connection, [{ key: "again", action: "link", candidate }]),
+  ).toMatchObject({ ok: true });
+  expect(table("transactions")).toHaveLength(1);
+  expect(records()).toMatchObject([
+    {
+      pluggy_transaction_id: "again",
+      state: "linked",
+      transaction_id: old.transaction_id,
+    },
+  ]);
+});
+it("follows a saved entry into a bill before the start instead of removing it", async () => {
+  f.api.rows = [tx("moved")];
+  await run(connection);
+  f.api.rows = [
+    tx("moved", 23, { creditCardMetadata: { billForecastDate: "2030-07-10" } }),
+    tx("too-old", 24, {
+      creditCardMetadata: { billForecastDate: "2030-07-10" },
+    }),
+  ];
+  expect(await run(connection)).toMatchObject({
+    value: { created: 0, updated: 1, removed: 0 },
+  });
+  expect(table("transactions")).toMatchObject([{ invoice_month: "2030-06" }]);
+});
+it("gives a returned parcel back the installment its old charge still holds", async () => {
+  f.api.rows = [parcel(1), parcel(2)];
+  await run(connection);
+  const old = records().find((r) => r.installment_number === 2)!;
+  old.missing_since = "2030-07-11T10:00:00Z";
+  records().push({
+    ...old,
+    id: randomUUID(),
+    pluggy_transaction_id: "parcel-2-again",
+    state: "conflict",
+    held_description: "Oficina Fictícia",
+    installment_id: null,
+    applied_occurred_on: null,
+    missing_since: null,
+  });
+  const key = (await conflicts())[0]!.key;
+  expect(await resolve(connection, [{ key, action: "keep" }])).toMatchObject({
+    ok: true,
+  });
+  expect(table("installments")).toHaveLength(2);
+  expect(records().map((r) => r.id)).not.toContain(old.id);
+  expect(
+    records().find((r) => r.pluggy_transaction_id === "parcel-2-again"),
+  ).toMatchObject({
+    state: "linked",
+    installment_id: old.installment_id,
+    applied_occurred_on: old.applied_occurred_on,
+  });
 });
 it("keeps syncing a parcel whose installment data changes, and previews it as unchanged", async () => {
   f.api.rows = [parcel(1), parcel(2)];
@@ -1135,7 +1204,7 @@ it("checks every charge once, verifies only fresh exact links, and returns only 
     }),
     ofxTransaction({ TRNAMT: "-39", DTPOSTED: "20300707", MEMO: "Extra" }),
   ];
-  const file = upload(nubankOfxFixture(rows.join("")));
+  const file = upload(nubankOfxFixture(rows.join(""), "20300801"));
   const before = structuredClone([
     table("transactions"),
     table("installments"),
@@ -1226,7 +1295,9 @@ it("reads past the first page of charges, parcel dates and links", async () => {
   const result = await checkBill(
     connection,
     "2030-07",
-    upload(nubankOfxFixture(ofxTransaction({ DTPOSTED: "20300705" }))),
+    upload(
+      nubankOfxFixture(ofxTransaction({ DTPOSTED: "20300705" }), "20300801"),
+    ),
   );
   if (!result.ok) throw new Error(result.message);
   expect(result.value.matched).toBe(1);
@@ -1240,8 +1311,27 @@ it("reads past the first page of charges, parcel dates and links", async () => {
   expect(records()[0]?.verified_by).toBe("ofx");
 });
 
+it.each([
+  ["2030-06", "20300630", true],
+  ["2030-06", "20300701", true],
+  ["2030-06", "20300531", false],
+  ["2030-06", "20300801", false],
+])("checks bill %s against a file ending %s: %s", async (month, end, fits) => {
+  const file = upload(nubankOfxFixture(ofxTransaction(), end));
+  expect(await checkBill(connection, month, file)).toMatchObject(
+    fits
+      ? { ok: true }
+      : {
+          ok: false,
+          message:
+            "Esse arquivo OFX é de outra fatura. Escolha o arquivo do mês certo.",
+        },
+  );
+  expect(f.rpc).not.toHaveBeenCalled();
+});
+
 it("accepts the 1 MiB boundary and declared Windows-1252 text on an automatically closed bill", async () => {
-  const body = nubankOfxFixture(ofxTransaction({ MEMO: "Café" }));
+  const body = nubankOfxFixture(ofxTransaction({ MEMO: "Café" }), "20300701");
   const bytes = Buffer.from(body.padEnd(limit), "latin1");
   const result = await checkBill(
     connection,
@@ -1318,7 +1408,10 @@ it("returns the generic error on a failed verification without logging the backe
   vi.clearAllMocks();
   f.rpc.mockRejectedValueOnce(new Error("Loja single -23.00"));
   const file = upload(
-    nubankOfxFixture(ofxTransaction({ DTPOSTED: "20300705", TRNAMT: "-23" })),
+    nubankOfxFixture(
+      ofxTransaction({ DTPOSTED: "20300705", TRNAMT: "-23" }),
+      "20300801",
+    ),
   );
   expect(await checkBill(connection, "2030-07", file)).toEqual(checkFailed);
   expect(f.rpc).toHaveBeenCalledTimes(1);

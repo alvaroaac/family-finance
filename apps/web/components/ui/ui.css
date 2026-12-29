@@ -4791,6 +4791,36 @@ details[open] > .ff-timeline__row .ff-timeline__chevron {
   text-align: left;
 }
 
+.ff-pluggy__ofx {
+  margin-top: 8px;
+}
+
+.ff-pluggy__ofx summary {
+  padding: 12px 0;
+  cursor: pointer;
+}
+
+.ff-pluggy__result h3 {
+  margin: 16px 0 0;
+}
+
+.ff-pluggy__entries {
+  max-width: 560px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ff-pluggy__entries li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 16px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--ff-border);
+  overflow-wrap: anywhere;
+}
+
 .ff-dialog--conflicts {
   width: min(94vw, 720px);
   max-width: 720px;
@@ -4913,6 +4943,14 @@ details[open] > .ff-timeline__row .ff-timeline__chevron {
 .ff-card-purchase .ff-btn--link {
   padding: 2px 0;
   font-size: 12px;
+}
+
+@media (pointer: coarse) {
+  .ff-sync .ff-btn--link,
+  .ff-card-purchase .ff-btn--link {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 
 .ff-sync__delete {
