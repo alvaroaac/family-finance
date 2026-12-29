@@ -320,7 +320,10 @@ function groupPurchases(
   return [...ordered, ...singles];
 }
 
-export function parcelOperations(entries: BankEntry[], plan: AppPlan): Operation[] {
+export function parcelOperations(
+  entries: BankEntry[],
+  plan: AppPlan,
+): Operation[] {
   const operations: Operation[] = [];
   for (const entry of entries) {
     const parcel = plan.parcels.find(

@@ -961,10 +961,11 @@ function pluggyRpc(
   const before = structuredClone(store.tables);
   try {
     return { data: executePluggy(store, name, args), error: null };
-  } catch {
+  } catch (error) {
     store.tables.clear();
     for (const [key, rows] of before) store.tables.set(key, rows);
-    return { data: null, error: { message: "Pluggy sync failed" } };
+    const { code } = error as { code?: string };
+    return { data: null, error: { message: "Pluggy sync failed", code } };
   }
 }
 
@@ -1115,6 +1116,12 @@ function pluggyDeletePlan(store: FakeSupabaseStore, args: Row, home: unknown) {
     parcels.every((p) => p.household_id === home) &&
       linked.some((r) => r.applied_occurred_on),
   );
+  if (
+    store
+      .table("import_item_claims")
+      .some((c) => c.installment_group_id === group.id)
+  )
+    throw Object.assign(new Error("Foreign key violation"), { code: "23503" });
   for (const r of linked)
     Object.assign(r, { state: "dismissed", installment_id: null });
   for (const p of parcels) removeRow(store.table("installments"), p);
@@ -1145,12 +1152,18 @@ function bankFacts(e: Entry, held: boolean) {
     occurred_on: e.occurredOn,
     bill_month: e.billMonth,
     description_key: e.descriptionKey,
-    plan_key: e.installment?.planKey ?? null,
-    installment_number: e.installment?.number ?? null,
-    installment_count: e.installment?.count ?? null,
-    purchased_on: e.installment?.purchasedOn ?? null,
     held_description: held ? e.description : null,
     missing_since: null,
+  };
+}
+
+// Written once: the plan is part of a record's identity.
+function planFacts({ installment }: Entry) {
+  return {
+    plan_key: installment?.planKey ?? null,
+    installment_number: installment?.number ?? null,
+    installment_count: installment?.count ?? null,
+    purchased_on: installment?.purchasedOn ?? null,
   };
 }
 
@@ -1381,6 +1394,7 @@ function applyOperations(
           applied_fingerprint: null,
           verified_at: null,
           verified_by: null,
+          ...planFacts(e),
         };
         records.push(r);
       }

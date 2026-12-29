@@ -737,6 +737,76 @@ it("keeps later held parcels on a living plan, verifies any parcel and deletes s
     value: { created: 0, conflicts: 0 },
   });
 });
+it("explains that an imported plan cannot be deleted and keeps it", async () => {
+  f.api.rows = [parcel(1)];
+  await run(connection);
+  const [group] = await purchases();
+  table("import_item_claims").push({
+    household_id: home,
+    id: randomUUID(),
+    installment_group_id: group!.id,
+  });
+  expect(await deletePlan(group!.id)).toEqual({
+    status: "error",
+    message:
+      "Essa compra também veio de uma fatura importada e não pode ser excluída aqui.",
+  });
+  expect(await purchases()).toHaveLength(1);
+  expect(records()).toMatchObject([{ state: "linked" }]);
+});
+it("explains when a held parcel is already in the app, and lets the user delete it", async () => {
+  f.api.rows = [parcel(1), parcel(2)];
+  await run(connection);
+  const second = records().find((r) => r.installment_number === 2)!;
+  second.missing_since = "2030-07-11T10:00:00Z";
+  records().push({
+    ...second,
+    id: randomUUID(),
+    pluggy_transaction_id: "parcel-2-again",
+    state: "conflict",
+    held_description: "Oficina Fictícia",
+    installment_id: null,
+    applied_occurred_on: null,
+    missing_since: null,
+  });
+  const key = (await conflicts())[0]!.key;
+  expect(await resolve(connection, [{ key, action: "keep" }])).toEqual({
+    ok: false,
+    message:
+      "Uma das parcelas já existe no app. Escolha excluir a cobrança repetida.",
+  });
+  expect(table("installments")).toHaveLength(2);
+  expect(await resolve(connection, [{ key, action: "delete" }])).toMatchObject({
+    ok: true,
+  });
+  expect(await conflicts()).toHaveLength(0);
+  expect(table("installments")).toHaveLength(2);
+});
+it("keeps syncing a parcel whose installment data changes, and previews it as unchanged", async () => {
+  f.api.rows = [parcel(1), parcel(2)];
+  await run(connection);
+  const plan = records().map((r) => [r.plan_key, r.installment_number]);
+  const lost = tx("parcel-2", 14, { description: "Oficina Fictícia" });
+  f.api.rows = [parcel(1), lost];
+  expect(await run(connection)).toMatchObject({ value: { updated: 1 } });
+  expect(records().map((r) => [r.plan_key, r.installment_number])).toEqual(
+    plan,
+  );
+  const unchanged = { value: { created: 0, updated: 0, conflicts: 0 } };
+  expect(await preview(connection)).toMatchObject(unchanged);
+  expect(await run(connection)).toMatchObject(unchanged);
+  // Re-issued with a new ID and another purchase date: only the ID changes.
+  const moved = parcel(1);
+  moved.id = "parcel-1-again";
+  moved.creditCardMetadata!.purchaseDate = "2030-01-07";
+  f.api.rows = [moved, lost];
+  const shown = await preview(connection);
+  expect(shown).toMatchObject(unchanged);
+  expect(await run(connection)).toMatchObject(unchanged);
+  expect(records().map((r) => r.pluggy_transaction_id)).toContain(
+    "parcel-1-again",
+  );
+});
 
 async function expectAllDenied() {
   const results = await Promise.all([

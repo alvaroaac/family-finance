@@ -95,6 +95,10 @@ const errors = {
   RECONNECT: "Reconecte o banco na Pluggy para continuar sincronizando.",
   BUSY: "Já existe uma sincronização em andamento.",
   OUTDATED: "Os lançamentos mudaram. Revise os conflitos de novo.",
+  PARCEL_EXISTS:
+    "Uma das parcelas já existe no app. Escolha excluir a cobrança repetida.",
+  IMPORTED_PLAN:
+    "Essa compra também veio de uma fatura importada e não pode ser excluída aqui.",
 };
 
 export class PluggySyncError extends Error {
@@ -526,6 +530,7 @@ async function removableRecords(
   return removable;
 }
 
+// A record keeps its original plan fields, so a change there is not an update.
 function onlyIdChanged(r: PluggyRecordRow, e: BankEntry) {
   return (
     !r.missing_since &&
@@ -536,11 +541,7 @@ function onlyIdChanged(r: PluggyRecordRow, e: BankEntry) {
     r.occurred_on === e.occurredOn &&
     r.bill_month === e.billMonth &&
     r.description_key === e.descriptionKey &&
-    (r.state !== "conflict" || r.held_description === e.description) &&
-    r.plan_key === (e.installment?.planKey ?? null) &&
-    r.installment_number === (e.installment?.number ?? null) &&
-    r.installment_count === (e.installment?.count ?? null) &&
-    r.purchased_on === (e.installment?.purchasedOn ?? null)
+    (r.state !== "conflict" || r.held_description === e.description)
   );
 }
 
@@ -799,7 +800,7 @@ function resolutionOperations(
     if (action === "keep") {
       const operations = keepPurchase(entries, state);
       if (operations.some((op) => op.type === "hold"))
-        throw new PluggySyncError("OUTDATED");
+        throw new PluggySyncError("PARCEL_EXISTS");
       return operations;
     }
     if (

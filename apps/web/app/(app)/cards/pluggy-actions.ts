@@ -180,8 +180,10 @@ export async function deleteSyncedPlanAction(
 ): Promise<ActionState> {
   const result = await execute(
     "Não foi possível excluir a compra.",
-    ({ client, householdId }) =>
-      deletePluggyPlan(client, householdId, id.parse(groupId)),
+    async ({ client, householdId }) => {
+      if (!(await deletePluggyPlan(client, householdId, id.parse(groupId))))
+        throw new PluggySyncError("IMPORTED_PLAN");
+    },
   );
   return actionState(result, "Compra excluída.");
 }

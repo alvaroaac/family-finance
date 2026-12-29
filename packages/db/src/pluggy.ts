@@ -213,11 +213,12 @@ export async function verifyPluggyRecords(
   return data;
 }
 
+/** Returns false when an imported bill still refers to the purchase. */
 export async function deletePluggyPlan(
   client: AppSupabaseClient,
   householdId: string,
   groupId: string,
-) {
+): Promise<boolean> {
   const group = await client
     .from("installment_groups")
     .select("id")
@@ -229,5 +230,7 @@ export async function deletePluggyPlan(
     target_household_id: householdId,
     target_group_id: groupId,
   });
+  if (error?.code === "23503") return false;
   if (error) throw new Error("Pluggy deletion failed");
+  return true;
 }
