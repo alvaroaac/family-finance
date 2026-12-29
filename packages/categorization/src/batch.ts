@@ -160,7 +160,7 @@ function bounded(value: string, max: number): string {
   return normalized.slice(0, max);
 }
 
-function validChoice(
+export function validChoice(
   catalog: CategoryCatalog,
   categoryId: string,
   subcategoryId?: string | null,

@@ -6,7 +6,6 @@ import {
 } from "./flat-installment-matches";
 
 import { revalidatePath } from "next/cache";
-import { z } from "zod";
 
 import {
   getImportAdapter,
@@ -31,9 +30,6 @@ import {
 import {
   planCategorizationBatch,
   type BatchCategorizationPlan,
-  type CategoryCatalog,
-  type CategorizationMemoryEntry,
-  type SourceCategoryMapping,
   normalizeMerchantKey,
   normalizeSourceCategoryLabel,
   MERCHANT_KEY_VERSION,
@@ -44,7 +40,6 @@ import {
   createTransactionDraft,
   createInstallmentPlan,
   brl,
-  currentHouseholdDate,
 } from "@family-finance/domain";
 import {
   confirmImportV2 as confirmImportBatchV2,
@@ -59,13 +54,10 @@ import {
   listInstallmentGroupsByHousehold,
   listInstallmentsByDueMonth,
   findCardChargesBetween,
-  listActiveCategorizationMemory,
-  listSourceCategoryMappings,
   findImportItemClaims,
   findImportRowsByFileFingerprint,
   findTransactionsForInstrumentBetween,
   findManualExpensesBetween,
-  type ImportSource as DbImportSource,
   type ConfirmImportV2Item,
 } from "@family-finance/db";
 
@@ -78,7 +70,12 @@ import {
   verifyImportPreviewToken,
 } from "./preview-token";
 import { purchaseDescription } from "./purchase-description";
-import { requestImportSuggestions } from "./suggestion-client";
+import {
+  loadCategorization,
+  requestSuggestionChunk,
+  SOURCE_TO_DB,
+  type SuggestionResponse,
+} from "../../../lib/import-categorization";
 import {
   findInstallmentCandidateMatches,
   hasLegacyInstallmentGroupOnCard,
@@ -109,13 +106,6 @@ function historicalNubankGroupIdentityInputs(
  * status), the kept transactions linked to that batch, and the per-row
  * `import_rows` audit trail. No raw file bytes ever reach the database.
  */
-
-const SOURCE_TO_DB: Record<ImportSource, DbImportSource> = {
-  "minhas-financas": "minhas_financas_csv",
-  nubank: "nubank_csv",
-  "nubank-ofx": "nubank_ofx",
-  "mercado-pago": "mercado_pago_pdf",
-};
 
 const MAX_CSV_BYTES = 10 * 1024 * 1024;
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
@@ -228,48 +218,6 @@ export type PreviewState = {
 };
 
 export type PreviewError = { ok: false; message: string };
-
-const suggestionResponseSchema = z
-  .object({
-    version: z.literal(2),
-    requestId: z.string().uuid(),
-    outcome: z.enum(["success", "partial", "unavailable"]),
-    providerRuns: z.array(z.unknown()).max(2),
-    items: z
-      .array(
-        z
-          .object({
-            key: z.string().min(1).max(200),
-            candidates: z
-              .array(
-                z
-                  .object({
-                    categoryId: z.string(),
-                    subcategoryId: z.string().nullable(),
-                    confidence: z.number().min(0).max(1),
-                    explanation: z.string().max(500),
-                    provider: z.enum(["jev", "codex", "paid_fallback"]),
-                  })
-                  .strict(),
-              )
-              .max(3),
-            proposedTaxonomyChange: z
-              .object({
-                kind: z.enum(["category", "subcategory"]),
-                categoryName: z.string().min(1).max(100),
-                subcategoryName: z.string().max(100).nullable(),
-                explanation: z.string().max(500),
-                provider: z.enum(["jev", "codex", "paid_fallback"]),
-              })
-              .strict()
-              .nullable(),
-          })
-          .strict(),
-      )
-      .max(50),
-    unresolvedKeys: z.array(z.string().min(1).max(200)).max(50),
-  })
-  .strict();
 
 export type ImportAiSuggestion = {
   rowKey: string;
@@ -432,67 +380,25 @@ export async function previewImport(
     const preview = buildImportPreview({ source, rows, errors });
 
     // Load the household catalog so the UI can offer account + category mapping.
-    const [
-      accounts,
+    const [accounts, categorization, creditCards, priorRows] =
+      await Promise.all([
+        findAccountsByHousehold(client, householdId),
+        loadCategorization(client, householdId, source),
+        listCreditCards(client, householdId),
+        findImportRowsByFileFingerprint(
+          client,
+          householdId,
+          SOURCE_TO_DB[source],
+          fileFingerprint,
+        ),
+      ]);
+    const {
       categories,
-      creditCards,
-      memoryRows,
-      sourceMappingRows,
-      priorRows,
-    ] = await Promise.all([
-      findAccountsByHousehold(client, householdId),
-      findCategoriesByHousehold(client, householdId),
-      listCreditCards(client, householdId),
-      listActiveCategorizationMemory(client, householdId),
-      listSourceCategoryMappings(client, householdId, SOURCE_TO_DB[source]),
-      findImportRowsByFileFingerprint(
-        client,
-        householdId,
-        SOURCE_TO_DB[source],
-        fileFingerprint,
-      ),
-    ]);
-    const subLists = await Promise.all(
-      categories.map((c) =>
-        findSubcategoriesByCategory(client, householdId, c.id),
-      ),
-    );
-    const subcategories = subLists.flat();
-
-    const catalog: CategoryCatalog = {
-      householdId,
-      categories: categories.map((category) => ({
-        id: category.id,
-        name: category.name,
-      })),
-      subcategories: subcategories.map((subcategory) => ({
-        id: subcategory.id,
-        categoryId: subcategory.category_id,
-        name: subcategory.name,
-      })),
-    };
-    const memoryEntries: CategorizationMemoryEntry[] = memoryRows.map(
-      (row) => ({
-        id: row.id,
-        householdId: row.household_id,
-        pattern: row.pattern,
-        categoryId: row.category_id,
-        subcategoryId: row.subcategory_id,
-        confidence: row.confidence ?? 0.95,
-        explanation: row.explanation ?? "Correção confirmada anteriormente.",
-        isActive: row.is_active,
-        ...(row.row_kind === undefined || row.row_kind === null
-          ? {}
-          : { rowKind: row.row_kind }),
-        ...(row.match_kind === undefined || row.match_kind === null
-          ? {}
-          : { matchKind: row.match_kind }),
-        ...(row.normalizer_version === undefined ||
-        row.normalizer_version === null
-          ? {}
-          : { normalizerVersion: row.normalizer_version }),
-      }),
-    );
+      subcategories,
+      catalog,
+      memoryEntries,
+      sourceMappings,
+    } = categorization;
     const identities = assignRowIdentities(
       rows.map((row) => ({
         source,
@@ -505,20 +411,6 @@ export async function previewImport(
       })),
     );
     const normalizedFingerprint = normalizedRowsFingerprint(identities);
-    const sourceMappings: SourceCategoryMapping[] = sourceMappingRows.map(
-      (row) => ({
-        id: row.id,
-        householdId: row.household_id,
-        source,
-        sourceLabel: row.normalized_label,
-        normalizedSourceLabel: row.normalized_label,
-        rowKind: row.row_kind,
-        categoryId: row.category_id,
-        subcategoryId: row.subcategory_id,
-        suppress: row.suppress,
-        isActive: row.is_active,
-      }),
-    );
     const categorizationPlan = planCategorizationBatch(
       rows.map((row, index) => ({
         rowKey: `${identities[index]?.baseIdentityHash}:${identities[index]?.occurrenceNo}`,
@@ -1029,47 +921,10 @@ export async function suggestImportCategories(input: {
         message: "Sugestões por Codex não estão configuradas.",
       };
     }
-    const [categories, memoryRows, sourceMappingRows] = await Promise.all([
-      findCategoriesByHousehold(client, householdId),
-      listActiveCategorizationMemory(client, householdId),
-      listSourceCategoryMappings(
-        client,
-        householdId,
-        SOURCE_TO_DB[input.snapshot.source],
-      ),
-    ]);
-    const subcategories = (
-      await Promise.all(
-        categories.map((category) =>
-          findSubcategoriesByCategory(client, householdId, category.id),
-        ),
-      )
-    ).flat();
-    const catalog: CategoryCatalog = {
+    const { catalog, memoryEntries, sourceMappings } = await loadCategorization(
+      client,
       householdId,
-      categories: categories.map(({ id, name }) => ({ id, name })),
-      subcategories: subcategories.map((item) => ({
-        id: item.id,
-        categoryId: item.category_id,
-        name: item.name,
-      })),
-    };
-    const memoryEntries: CategorizationMemoryEntry[] = memoryRows.map(
-      (row) => ({
-        id: row.id,
-        householdId: row.household_id,
-        pattern: row.pattern,
-        categoryId: row.category_id,
-        subcategoryId: row.subcategory_id,
-        confidence: row.confidence ?? 0.95,
-        explanation: row.explanation ?? "Correção confirmada anteriormente.",
-        isActive: row.is_active,
-        ...(row.row_kind == null ? {} : { rowKind: row.row_kind }),
-        ...(row.match_kind == null ? {} : { matchKind: row.match_kind }),
-        ...(row.normalizer_version == null
-          ? {}
-          : { normalizerVersion: row.normalizer_version }),
-      }),
+      input.snapshot.source,
     );
     const plan = planCategorizationBatch(
       input.snapshot.rows.map((row, index) => ({
@@ -1082,23 +937,7 @@ export async function suggestImportCategories(input: {
         source: input.snapshot.source,
         sourceCategory: row.sourceCategory,
       })),
-      {
-        catalog,
-        memoryEntries,
-        sourceMappings: sourceMappingRows.map((row) => ({
-          id: row.id,
-          householdId: row.household_id,
-          source: input.snapshot.source,
-          sourceLabel: row.normalized_label,
-          normalizedSourceLabel: row.normalized_label,
-          rowKind: row.row_kind,
-          categoryId: row.category_id,
-          subcategoryId: row.subcategory_id,
-          suppress: row.suppress,
-          isActive: row.is_active,
-        })),
-        rulesVersion: "default-v1",
-      },
+      { catalog, memoryEntries, sourceMappings, rulesVersion: "default-v1" },
     );
     if (plan.aiItems.length === 0) {
       return {
@@ -1109,33 +948,21 @@ export async function suggestImportCategories(input: {
         providerRuns: [],
       };
     }
-    const responses: z.infer<typeof suggestionResponseSchema>[] = [];
+    const responses: SuggestionResponse[] = [];
     let failedUnresolvedCount = 0;
     for (const chunk of chunkAiSuggestionItems(plan.aiItems)) {
       try {
-        const raw = await requestImportSuggestions({
-          baseUrl: env.IMPORT_SUGGESTION_URL as string,
-          secret: env.IMPORT_SUGGESTION_SHARED_SECRET as string,
-          body: {
-            version: 2,
-            requestId: crypto.randomUUID(),
-            scopeKey: householdId,
-            budgetKey: previewClaims.requestKey,
+        responses.push(
+          await requestSuggestionChunk({
+            baseUrl: env.IMPORT_SUGGESTION_URL as string,
+            secret: env.IMPORT_SUGGESTION_SHARED_SECRET as string,
+            householdId,
             actorUserId: userId,
-            catalog: {
-              categories: catalog.categories,
-              subcategories: catalog.subcategories,
-            },
-            items: chunk.map((item) => ({
-              key: item.requestKey,
-              description: item.description,
-              amountCents: item.amountCents ?? 1,
-              occurredOn: item.occurredOn ?? currentHouseholdDate(),
-              merchantKey: item.merchantKey || undefined,
-            })),
-          },
-        });
-        responses.push(suggestionResponseSchema.parse(raw));
+            budgetKey: previewClaims.requestKey,
+            catalog,
+            items: chunk,
+          }),
+        );
       } catch {
         // Preserve successful chunks. Suggestions are best-effort and must not
         // turn saturation or one malformed response into an all-or-nothing UI.
