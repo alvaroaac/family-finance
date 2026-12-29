@@ -118,6 +118,62 @@ export type CardBillClosureRow = {
   updated_at: string;
 };
 
+export type PluggyConnectionRow = {
+  id: string;
+  household_id: string;
+  owner_user_id: string;
+  item_id: string;
+  bank_name: string;
+  bank_updated_at: string | null;
+  consent_expires_at: string | null;
+  activated_at: string | null;
+  last_synced_at: string | null;
+  last_error: string | null;
+  sync_run_id: string | null;
+  sync_started_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type PluggyAccountRow = {
+  id: string;
+  household_id: string;
+  connection_id: string;
+  pluggy_account_id: string;
+  credit_card_id: string | null;
+  account_id: string | null;
+  start_bill_month: string;
+};
+
+export type PluggyRecordRow = {
+  id: string;
+  household_id: string;
+  pluggy_account_id: string;
+  pluggy_transaction_id: string;
+  pluggy_bill_id: string | null;
+  status: "PENDING" | "POSTED";
+  kind: "expense" | "income";
+  amount_cents: number;
+  occurred_on: string;
+  bill_month: string;
+  installment_number: number | null;
+  installment_count: number | null;
+  purchased_on: string | null;
+  last_seen_at: string;
+  missing_since: string | null;
+  plan_key: string | null;
+  description_key: string;
+  state: "linked" | "conflict" | "dismissed";
+  transaction_id: string | null;
+  installment_id: string | null;
+  applied_amount_cents: number | null;
+  applied_occurred_on: string | null;
+  applied_fingerprint: string | null;
+  verified_at: string | null;
+  verified_by: "user" | "ofx" | "link" | null;
+  held_description: string | null;
+};
+
 export type CategoryKind = "expense" | "income";
 
 export type CategoryRow = {
@@ -164,6 +220,8 @@ export type TransactionRow = {
   bill_month: string | null;
   /** Stored attribution for card charges (independent of spending date). */
   invoice_month: string | null;
+  /** Absent on legacy projections. Takes precedence over calendar attribution. */
+  bank_invoice_month?: string | null;
   /** Stable caller key for card-bill payment replays. */
   idempotency_key: string | null;
   created_at: string;
@@ -405,6 +463,7 @@ export type TransactionInsert = Insertable<
   | "obligation_month"
   | "bill_month"
   | "invoice_month"
+  | "bank_invoice_month"
   | "idempotency_key"
 >;
 
@@ -712,6 +771,57 @@ export type MergeCategoryResult = {
   };
 };
 
+// JSON accepted by pluggy_apply_sync. Keep the database independent of the web app.
+type PluggyBankEntry = {
+  pluggyTransactionId: string;
+  pluggyBillId: string | null;
+  status: PluggyRecordRow["status"];
+  kind: PluggyRecordRow["kind"];
+  amountCents: number;
+  occurredOn: string;
+  billMonth: string;
+  description: string;
+  descriptionKey: string;
+  installment: {
+    number: number;
+    count: number;
+    purchasedOn: string;
+    planKey: string;
+  } | null;
+};
+
+type PluggyCategory = {
+  categoryId: string | null;
+  subcategoryId: string | null;
+};
+
+type PluggyOperation =
+  | {
+      type: "create_transaction";
+      entry: PluggyBankEntry;
+      category: PluggyCategory;
+    }
+  | {
+      type: "create_plan";
+      entries: PluggyBankEntry[];
+      totalAmountCents: number;
+      category: PluggyCategory;
+    }
+  | { type: "add_parcel"; groupId: string; entry: PluggyBankEntry }
+  | { type: "link_transaction"; entry: PluggyBankEntry; transactionId: string }
+  | { type: "link_parcel"; entry: PluggyBankEntry; installmentId: string }
+  | {
+      type: "convert_transaction";
+      entries: PluggyBankEntry[];
+      totalAmountCents: number;
+      transactionId: string;
+    }
+  | { type: "hold"; entries: PluggyBankEntry[] }
+  | { type: "dismiss"; pluggyTransactionIds: string[] }
+  | { type: "replace_id"; recordId: string; entry: PluggyBankEntry }
+  | { type: "update"; recordId: string; entry: PluggyBankEntry }
+  | { type: "missing"; recordId: string };
+
 // --- Database surface (compatible with @supabase/supabase-js generics) ------
 
 type TableDef<Row, Insert> = {
@@ -737,6 +847,9 @@ export type Database = {
         Partial<InvestmentBucketRow>
       >;
       credit_cards: TableDef<CreditCardRow, Partial<CreditCardRow>>;
+      pluggy_connections: TableDef<PluggyConnectionRow, never>;
+      pluggy_accounts: TableDef<PluggyAccountRow, never>;
+      pluggy_records: TableDef<PluggyRecordRow, never>;
       categories: TableDef<CategoryRow, Partial<CategoryRow>>;
       subcategories: TableDef<SubcategoryRow, Partial<SubcategoryRow>>;
       transactions: TableDef<TransactionRow, TransactionInsert>;
@@ -771,6 +884,60 @@ export type Database = {
     };
     Views: Record<string, never>;
     Functions: {
+      pluggy_connect: {
+        Args: {
+          target_household_id: string;
+          target_item_id: string;
+          target_bank_name: string;
+          target_pluggy_account_id: string;
+          target_credit_card_id: string;
+          target_start_bill_month: string;
+        };
+        Returns: string;
+      };
+      pluggy_begin_sync: {
+        Args: { target_connection_id: string };
+        Returns: string | null;
+      };
+      pluggy_apply_sync: {
+        Args: {
+          target_connection_id: string;
+          target_run_id: string;
+          payload: {
+            complete: boolean;
+            bankUpdatedAt: string | null;
+            consentExpiresAt: string | null;
+            operations: PluggyOperation[];
+          };
+        };
+        Returns: {
+          created: number;
+          linked: number;
+          updated: number;
+          removed: number;
+          conflicts: number;
+        };
+      };
+      pluggy_fail_sync: {
+        Args: {
+          target_connection_id: string;
+          target_run_id: string;
+          error_code: string;
+        };
+        Returns: undefined;
+      };
+      pluggy_verify_records: {
+        Args: {
+          target_household_id: string;
+          record_ids: string[];
+          source: "user" | "ofx";
+        };
+        Returns: number;
+      };
+      pluggy_delete_plan: {
+        Args: { target_household_id: string; target_group_id: string };
+        Returns: undefined;
+      };
       create_telegram_link_code: {
         Args: Record<string, never>;
         Returns: string;
