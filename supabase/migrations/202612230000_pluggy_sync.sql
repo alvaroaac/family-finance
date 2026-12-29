@@ -282,10 +282,14 @@ begin
   r.occurred_on := e->>'occurredOn';
   r.bill_month := e->>'billMonth';
   r.description_key := e->>'descriptionKey';
-  r.plan_key := e#>>'{installment,planKey}';
-  r.installment_number := e#>>'{installment,number}';
-  r.installment_count := e#>>'{installment,count}';
-  r.purchased_on := e#>>'{installment,purchasedOn}';
+  -- The plan is part of the record's identity. The bank can later drop or
+  -- change installment data without moving a parcel that is already saved.
+  if r.id is null then
+    r.plan_key := e#>>'{installment,planKey}';
+    r.installment_number := e#>>'{installment,number}';
+    r.installment_count := e#>>'{installment,count}';
+    r.purchased_on := e#>>'{installment,purchasedOn}';
+  end if;
   r.missing_since := null;
   r.held_description := case when r.state = 'conflict' then e->>'description' end;
   return r;

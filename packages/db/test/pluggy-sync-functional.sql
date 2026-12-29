@@ -416,6 +416,15 @@ begin
   perform pg_temp.check_sync((select total_amount_cents=1267 from installment_groups where id=g),
     'add later parcel to total');
   perform pg_temp.check_sync(pg_temp.sync(ops)->>'updated'='0','updated plan replay');
+  perform pg_temp.sync(jsonb_build_array(pg_temp.op('update',pg_temp.entry('grow1') ||
+    '{"status":"POSTED","billMonth":"2091-05"}',jsonb_build_object('recordId',r.id))));
+  perform pg_temp.sync(jsonb_build_array(pg_temp.op('update',pg_temp.entry('grow3','moved',2) ||
+    '{"amountCents":425,"status":"POSTED"}',jsonb_build_object('recordId',
+      (select id from pluggy_records where pluggy_transaction_id='grow3')))));
+  perform pg_temp.check_sync((select plan_key='grow' and installment_number=1 and installment_count=3
+      and bill_month='2091-05' and installment_id=r.installment_id from pluggy_records where id=r.id)
+    and (select plan_key='grow' and installment_number=3 and status='POSTED'
+      from pluggy_records where pluggy_transaction_id='grow3'),'keep plan when installment data changes');
 
   insert into installment_groups(household_id,credit_card_id,description,total_amount_cents,installment_count,purchased_on,created_by_user_id)
     values (a.household_id,a.credit_card_id,'Manual',1263,3,'2091-02-06',auth.uid()) returning id into g;

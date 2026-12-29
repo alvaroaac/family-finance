@@ -116,8 +116,9 @@ export function transformCardTransactions(input: {
   const rows = input.transactions.filter((tx) => tx !== null);
   skipped.invalid = input.transactions.length - rows.length;
 
-  // A stable ID order breaks ties between otherwise identical purchases.
-  rows.sort((a, b) => a.id.localeCompare(b.id));
+  // Purchases that differ only in price keep their parcels together by
+  // amount. A stable ID order breaks ties between identical purchases.
+  rows.sort((a, b) => b.amount - a.amount || a.id.localeCompare(b.id));
   for (const tx of rows) {
     const amountCents = brlCents(tx);
     if (amountCents === null) {

@@ -276,6 +276,24 @@ describe("installments", () => {
     expect(keys.b3).toBe(keys.b4);
   });
 
+  it("keeps the parcels of same-day purchases with different prices together", () => {
+    const { entries } = transform([
+      { ...parcel("a", 1, 3), amount: 50 },
+      { ...parcel("b", 1, 3), amount: 100 },
+      { ...parcel("c", 2, 3), amount: 100 },
+      { ...parcel("d", 2, 3), amount: 50 },
+    ]);
+    const keys = Object.fromEntries(
+      entries.map((entry) => [
+        entry.pluggyTransactionId,
+        entry.installment?.planKey,
+      ]),
+    );
+    expect(keys.a).toBe(keys.d);
+    expect(keys.b).toBe(keys.c);
+    expect(keys.a).not.toBe(keys.b);
+  });
+
   it("groups by card, normalized description, purchase date and count, independent of amount and ID", () => {
     const first = parcel("a", 1);
     const key = (tx: PluggyTransaction, creditCardId = card) =>

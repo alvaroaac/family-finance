@@ -182,7 +182,7 @@ Applying operations:
 
 - Any invalid operation rolls back the whole payload.
 - A card, category, transaction or installment from another household is refused, as is a caller who is not a member.
-- An operation on a `pluggy_transaction_id` that is already linked or dismissed is a no-op, so replaying a payload changes nothing and reports zero created. A record in `conflict` accepts create, link, convert and dismiss, which resolve it and clear `held_description`.
+- An operation on a `pluggy_transaction_id` that is already linked or dismissed is a no-op, so replaying a payload changes nothing and reports zero created. A record in `conflict` accepts create, link, convert and dismiss, which resolve it and clear `held_description`. A record's plan key, parcel number, count and purchase date never change after it is stored, even if the bank drops or changes its installment data.
 - Creating, linking and updating write the bank's bill month: to `bank_invoice_month` for a transaction, to `due_month` for a parcel.
 - Linking keeps the entry's own date. It sets `applied_occurred_on` to null, so sync never overwrites that date, and sets `verified_by` to `link`.
 - `convert_transaction` creates the plan with the typed entry's category, description and responsibility, then deletes that entry, in the same transaction.
@@ -265,7 +265,7 @@ Transformation:
 - `openBillMonth` is the earliest forecast month among pending rows, minus one.
 - The parcel suffix is removed from the description in both forms the OFX adapter recognises: `- Parcela 3/10`, and `- 3/10` for "Pix no Crédito".
 - `purchasedOn` is the metadata's purchase date. If missing, it is the transaction date.
-- `planKey` hashes card, normalised description, purchase date, count and an occurrence number. If a parcel number appears twice, the second set gets occurrence 2. The result does not depend on input order.
+- `planKey` hashes card, normalised description, purchase date, count and an occurrence number. If a parcel number appears twice, the second set gets occurrence 2. Copies are ranked by amount, highest first, then by ID, so purchases with different prices keep their own parcels. The result does not depend on input order.
 - `descriptionKey` hashes the normalised description. Both use `normalizeDescription` and `sha256Hex` from `packages/importers`.
 - An installment of 1/1, or one with an invalid number, is treated as a normal purchase.
 
@@ -347,7 +347,7 @@ New single purchases:
 New plans:
 
 - All entries sharing a `planKey` are handled together, as one operation or one conflict.
-- Clear match: one unlinked app plan with the same count and the same parcel amounts, and either the same normalised description or purchase dates at most 5 days apart. Each parcel links by its number.
+- Clear match: one unlinked app plan with the same count and the same parcel amounts, and either purchase dates at most 5 days apart, or the same normalised description and purchase dates at most 31 days apart. A yearly renewal is therefore never linked to last year's plan automatically. Each parcel links by its number.
 - Same count, amounts within 10 cents, but not a clear match: held as one conflict.
 - A normal purchase in the app whose amount equals the plan total, at most 5 days apart, is always held with a `convert` candidate. It is never converted automatically.
 - No match: `create_plan` stores only the parcels received. The group total is their sum plus one average parcel for each missing earlier number, so an older purchase does not change past bills.
@@ -356,7 +356,7 @@ New plans:
 Vanished records:
 
 - Only records dated on or after `windowStart` can be considered vanished.
-- One new entry with the same amount, `descriptionKey` and parcel number, at most 5 days apart, becomes `replace_id`. The new ID inherits the link, conflict, dismissal and verification.
+- One new entry with the same amount, `descriptionKey` and parcel number, at most 5 days apart, becomes `replace_id`. The new ID inherits the link, conflict, dismissal and verification. If the old record was already missing before this sync, the new entry is held instead, because it may be a separate purchase.
 - Several possible replacements: none is chosen, and the old record becomes `missing`.
 - Replacements are matched before duplicates, so a recreated ID never creates a second entry.
 

@@ -81,10 +81,10 @@ export type Candidate =
 
 type Match = { candidate: Candidate; clear: boolean };
 
-function closeDates(a: string, b: string): boolean {
+function closeDates(a: string, b: string, days = 5): boolean {
   // Both inputs are already calendar dates. ISO date-only strings parse at
   // UTC midnight, so a local daylight saving transition never adds an hour.
-  return Math.abs(Date.parse(a) - Date.parse(b)) <= 5 * 86_400_000;
+  return Math.abs(Date.parse(a) - Date.parse(b)) <= days * 86_400_000;
 }
 
 function planTotal(entries: BankEntry[]): number {
@@ -113,8 +113,10 @@ function matchPlan(entries: BankEntry[], plan: AppPlan): Match | null {
     clear:
       exact &&
       (closeDates(purchasedOn, plan.purchasedOn) ||
-        normalizeDescription(first.description) ===
-          normalizeDescription(plan.description)),
+        // A yearly renewal has the same description, so also bound the date.
+        (closeDates(purchasedOn, plan.purchasedOn, 31) &&
+          normalizeDescription(first.description) ===
+            normalizeDescription(plan.description))),
   };
 }
 
@@ -206,7 +208,8 @@ function canReplace(record: StoredRecord, entry: BankEntry): boolean {
 }
 
 // Count both sides before taking any pair. Greedy matching would let an
-// ambiguous replacement escape into ordinary duplicate detection.
+// ambiguous replacement escape into ordinary duplicate detection. An ID that
+// was already missing may be an older, separate purchase, so the user decides.
 function replacements(vanished: StoredRecord[], fresh: BankEntry[]) {
   const possibilities = new Map<BankEntry, StoredRecord[]>();
   const counts = new Map<StoredRecord, number>();
@@ -222,7 +225,7 @@ function replacements(vanished: StoredRecord[], fresh: BankEntry[]) {
   for (const [entry, records] of possibilities) {
     const record = records[0];
     if (!record) continue;
-    if (records.length === 1 && counts.get(record) === 1)
+    if (records.length === 1 && counts.get(record) === 1 && !record.missing)
       pairs.set(record, entry);
     else ambiguous.add(entry);
   }
@@ -291,7 +294,12 @@ function groupPurchases(
   for (const record of records) {
     if (record.planKey !== null) purchase(record.planKey).siblings.push(record);
     const entry = current.get(record);
-    if (record.state === "conflict" && entry)
+    // Without installment data, a held parcel cannot be compared with a plan.
+    if (
+      record.state === "conflict" &&
+      entry &&
+      (record.planKey === null || entry.installment)
+    )
       purchase(record.planKey).held.push(withPlanKey(entry, record.planKey));
   }
   for (const entry of fresh) {
@@ -343,10 +351,10 @@ function existingPlan(
     ];
   if (blocked || siblings.some((r) => r.state === "conflict")) return [hold];
   const ids = new Set(siblings.map((r) => r.installmentId));
-  const group = plans.find((plan) =>
+  const [group, ...others] = plans.filter((plan) =>
     plan.parcels.some((parcel) => ids.has(parcel.id)),
   );
-  return group ? parcelOperations(entries, group) : [hold];
+  return group && !others.length ? parcelOperations(entries, group) : [hold];
 }
 
 // Converting and linking compete for the same typed transaction.

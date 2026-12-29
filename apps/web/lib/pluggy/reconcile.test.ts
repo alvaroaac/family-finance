@@ -126,7 +126,15 @@ function apply(input: Input, operations: Operation[]): Input {
       case "update":
       case "replace_id": {
         const record = records.find((r) => r.id === op.recordId)!;
-        const { id, state, transactionId, installmentId, verified } = record;
+        const {
+          id,
+          state,
+          transactionId,
+          installmentId,
+          verified,
+          planKey,
+          installmentNumber,
+        } = record;
         Object.assign(
           record,
           stored(op.entry, {
@@ -135,6 +143,8 @@ function apply(input: Input, operations: Operation[]): Input {
             transactionId,
             installmentId,
             verified,
+            planKey,
+            installmentNumber,
           }),
         );
         break;
@@ -439,6 +449,27 @@ describe("plans", () => {
     );
   });
 
+  it("holds the same description 32 purchase days apart, links at 31", () => {
+    const description = "Fictional Shop";
+    const candidates: Candidate[] = [{ type: "plan", id: "group" }];
+    check(
+      {
+        entries,
+        appPlans: [{ ...match, purchasedOn: "2032-01-27", description }],
+      },
+      links,
+      candidates,
+    );
+    check(
+      {
+        entries,
+        appPlans: [{ ...match, purchasedOn: "2032-01-26", description }],
+      },
+      [hold(...entries)],
+      candidates,
+    );
+  });
+
   it("holds one conflict for near amounts or insufficient purchase evidence", () => {
     const near = plan({
       groupId: "near",
@@ -573,6 +604,65 @@ describe("plans", () => {
     );
   });
 
+  it("holds a new parcel when its slot is linked or its group is unclear", () => {
+    const group = plan({
+      linked: true,
+      parcels: [part(1, 700, true), part(2, 740, true)],
+    });
+    const other = { ...group, groupId: "other", parcels: [part(3)] };
+    const siblings = [stored(first), stored(parcel(3))];
+    for (const [records, appPlans] of [
+      [[stored(first)], [group]],
+      [[stored(first)], []],
+      [siblings, [{ ...group, parcels: [part(1, 700, true)] }, other]],
+    ] as [StoredRecord[], AppPlan[]][])
+      check(
+        {
+          entries: [first, second, parcel(3)].slice(0, records.length + 1),
+          records,
+          appPlans,
+        },
+        [hold(second)],
+      );
+  });
+
+  it("holds a new parcel while another parcel of a live plan is in conflict", () => {
+    const third = parcel(3);
+    check(
+      {
+        entries: [first, second, third],
+        records: [stored(first), stored(second, { state: "conflict" })],
+        appPlans: [plan({ linked: true, parcels: [part(1, 700, true)] })],
+      },
+      [hold(third)],
+    );
+  });
+
+  it("keeps working when a known parcel loses its installment data", () => {
+    for (const changes of [{}, { state: "conflict" as const }]) {
+      const entry = { ...first, installment: null, status: "POSTED" as const };
+      check(
+        {
+          entries: [entry],
+          records: [stored(first, changes)],
+          appEntries: [app("typed")],
+        },
+        [{ type: "update", recordId: "record-p1", entry }],
+      );
+    }
+  });
+
+  it("skips a held parcel without installment data when comparing its plan", () => {
+    const changed = { ...second, installment: null };
+    check(
+      {
+        entries: [first, changed, parcel(3)],
+        records: entries.map((entry) => stored(entry, { state: "conflict" })),
+      },
+      [hold(parcel(3))],
+    );
+  });
+
   it("extends an existing conflict without holding the known parcels again", () => {
     check({ entries, records: [stored(first, { state: "conflict" })] }, [
       hold(second),
@@ -676,13 +766,23 @@ describe("vanished records", () => {
       stored(old, { verified: true }),
       stored(old, { state: "conflict" }),
       stored(old, { state: "dismissed" }),
-      stored(old, { missing: true }),
     ]) {
       check(
         { entries: [fresh], records: [record], appEntries: [app("typed")] },
         [{ type: "replace_id", recordId: record.id, entry: fresh }],
       );
     }
+  });
+
+  it("asks about a possible replacement for an ID that was already missing", () => {
+    for (const changes of [{}, { transactionId: null }])
+      check(
+        {
+          entries: [fresh],
+          records: [stored(old, { missing: true, ...changes })],
+        },
+        [hold(fresh)],
+      );
   });
 
   it("uses the stored plan key on replacement", () => {
