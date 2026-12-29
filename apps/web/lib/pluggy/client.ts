@@ -1,5 +1,6 @@
 import "server-only";
 
+import { envSchema } from "@family-finance/config";
 import { z } from "zod";
 
 const API_URL = "https://api.pluggy.ai";
@@ -165,7 +166,10 @@ export async function createPluggyClient(config: {
   clientSecret: string;
   baseUrl?: string;
 }): Promise<PluggyClient> {
-  const base = apiBase(config.baseUrl);
+  const base = apiBase(
+    config.baseUrl ??
+      envSchema.shape.PLUGGY_BASE_URL.parse(process.env.PLUGGY_BASE_URL),
+  );
   const { clientId, clientSecret } = config;
   const { apiKey } = await request(
     "/auth",

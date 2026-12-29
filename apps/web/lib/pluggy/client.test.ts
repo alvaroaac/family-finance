@@ -277,6 +277,21 @@ describe("createPluggyClient", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("uses PLUGGY_BASE_URL from the environment, authentication included", async ({
+    onTestFinished,
+  }) => {
+    const server = await fakeServer([{ body: auth }]);
+    onTestFinished(server.close);
+    vi.stubEnv("PLUGGY_BASE_URL", server.config.baseUrl);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    await createPluggyClient(credentials);
+    expect(server.requests.map((request) => request.url.pathname)).toEqual([
+      "/auth",
+    ]);
+  });
+
   it("rejects a numbered page that would silently truncate the bill list", async () => {
     const bill = { id: "first", dueDate: "2031-01-15T00:00:00" };
     mockRequests(

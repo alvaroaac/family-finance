@@ -169,3 +169,32 @@ describe("web host configuration", () => {
     ).toBeUndefined();
   });
 });
+
+describe("PLUGGY_BASE_URL", () => {
+  const baseEnv = {
+    NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:56321",
+    NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon-key",
+  } as unknown as NodeJS.ProcessEnv;
+  const parse = (value?: string) =>
+    getServerEnv({ ...baseEnv, PLUGGY_BASE_URL: value }).PLUGGY_BASE_URL;
+
+  it("is unset by default and when empty", () => {
+    expect(parse()).toBeUndefined();
+    expect(parse("  ")).toBeUndefined();
+  });
+
+  it("accepts a loopback http URL", () => {
+    expect(parse("http://127.0.0.1:4010")).toBe("http://127.0.0.1:4010");
+    expect(parse("http://localhost:4010")).toBe("http://localhost:4010");
+  });
+
+  it.each([
+    "https://evil.example",
+    "http://localhost.evil.example",
+    "http://user@evil.example",
+    "https://127.0.0.1:4010",
+    "not a url",
+  ])("rejects %s", (value) => {
+    expect(() => parse(value)).toThrow(/PLUGGY_BASE_URL must be/);
+  });
+});

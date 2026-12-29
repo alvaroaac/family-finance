@@ -22,6 +22,14 @@ export type {
   TranscriptionProvider,
 } from "./ai.js";
 
+const loopbackHttpUrl = z.string().refine((value) => {
+  const url = URL.parse(value);
+  return (
+    url?.protocol === "http:" &&
+    ["localhost", "127.0.0.1"].includes(url.hostname)
+  );
+}, "PLUGGY_BASE_URL must be an http URL on localhost or 127.0.0.1");
+
 /**
  * Environment schema for the Family Finance apps.
  *
@@ -37,6 +45,12 @@ export const envSchema = z.object({
   PLUGGY_CLIENT_ID: optionalNonEmptyString,
   PLUGGY_CLIENT_SECRET: optionalNonEmptyString,
   PLUGGY_HOUSEHOLD_ID: optionalNonEmptyString,
+  // Local fake Pluggy only; unset means the real API.
+  PLUGGY_BASE_URL: z.preprocess(
+    (value) =>
+      typeof value === "string" && value.trim() === "" ? undefined : value,
+    loopbackHttpUrl.optional(),
+  ),
   // Bot-side Supabase URL (the bot container carries no NEXT_PUBLIC_* build
   // context); consumers fall back to NEXT_PUBLIC_SUPABASE_URL when unset.
   SUPABASE_URL: z.string().url().optional(),
