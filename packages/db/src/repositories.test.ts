@@ -562,21 +562,21 @@ describe("currentMonth", () => {
 });
 
 describe("summarizeCardPressure", () => {
-  it("sums card expenses and due installments, ignoring card refunds (income)", () => {
+  it("sums card expenses and due installments, subtracting card refunds (income)", () => {
     const pressure = summarizeCardPressure(
       "2026-06",
       [
         { kind: "expense", amount_cents: 5000 },
         { kind: "expense", amount_cents: 12000 },
-        { kind: "income", amount_cents: 3000 }, // refund on the card: ignored
+        { kind: "income", amount_cents: 3000 }, // refund on the card
       ],
       [{ amount_cents: 33334 }, { amount_cents: 33333 }],
     );
     expect(pressure).toEqual({
       month: "2026-06",
-      directCents: 17000,
+      directCents: 14000,
       installmentCents: 66667,
-      totalCents: 83667,
+      totalCents: 80667,
     });
   });
 

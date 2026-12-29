@@ -33,6 +33,7 @@ export const metadata = {
 
 // This page reads per-request, RLS-scoped data; never statically prerender it.
 export const dynamic = "force-dynamic";
+export const maxDuration = 300;
 
 type CardsData = {
   cards: CreditCardRow[];

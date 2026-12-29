@@ -332,3 +332,23 @@ export {
   getCardFaturaPairs,
   planWithOpenFaturas,
 } from "./repositories.js";
+
+export type {
+  PluggyRecordRow,
+  PluggyAccountRow,
+  PluggyConnectionRow,
+} from "./types.js";
+export type { SyncInfo } from "./repositories.js";
+export {
+  getPluggyCard,
+  getPluggyConnection,
+  getPluggyRecords,
+  getPluggyCardRows,
+  getPluggyImportClaims,
+  connectPluggy,
+  beginPluggySync,
+  applyPluggySync,
+  failPluggySync,
+  verifyPluggyRecords,
+  deletePluggyPlan,
+} from "./pluggy.js";

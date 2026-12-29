@@ -158,7 +158,7 @@ function seedStore(): FakeSupabaseStore {
         invoice_month: "2026-07",
         category_id: null, // pending review #2
       }),
-      // A refund ON the card: counts as income, must NOT add card pressure.
+      // A refund ON the card: reduces card pressure without increasing account spending.
       tx({
         id: "tx-jul-card-refund",
         kind: "income",
@@ -303,13 +303,13 @@ describe("buildResumoData", () => {
     // Conta = expenses off-card: 30000 + 15000 = 45000 (the 5000 card charge
     // moves to the card side so nothing is double-counted).
     expect(data.accountSpentCents).toBe(45000);
-    // Cartão = direct card purchases 5000 (refund ignored) + parcelas due in
-    // July 3334 + 10000 = 18334.
-    expect(data.cardSpentCents).toBe(18334);
+    // Cartão = direct card purchases 5000 minus refund 2000 + parcelas due in
+    // July 3334 + 10000 = 16334.
+    expect(data.cardSpentCents).toBe(16334);
     // Hero total = conta + cartão.
-    expect(data.totalSpentCents).toBe(45000 + 18334);
-    // June composite = 82000 expenses + 0 parcelas => delta 82000 - 63334.
-    expect(data.deltaVsPreviousCents).toBe(82000 - 63334);
+    expect(data.totalSpentCents).toBe(45000 + 16334);
+    // June composite = 82000 expenses + 0 parcelas => delta 82000 - 61334.
+    expect(data.deltaVsPreviousCents).toBe(82000 - 61334);
     expect(data.loadError).toBeNull();
   });
 
@@ -334,11 +334,11 @@ describe("buildResumoData", () => {
         id: CARD_ROX,
         name: "Roxinho",
         pending: null,
-        // 5000 direct (refund ignored) + 3334 July parcela; August out.
+        // 5000 direct minus refund 2000 + 3334 July parcela; August out.
         open: {
           month: "2026-07",
           closed: false,
-          totalCents: 8334,
+          totalCents: 6334,
           status: "open",
           badge: "aberta",
         },
@@ -365,7 +365,7 @@ describe("buildResumoData", () => {
       open: {
         month: "2026-07",
         closed: false,
-        totalCents: 8334,
+        totalCents: 6334,
         status: "open",
         badge: "aberta",
       },

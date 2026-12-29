@@ -25,6 +25,9 @@
  * insert with Postgres' `23505` code like PostgREST does.
  */
 
+import { createHash, randomUUID } from "node:crypto";
+import type { Database } from "@family-finance/db";
+
 type Row = Record<string, unknown>;
 
 type Result<T> = {
@@ -411,6 +414,15 @@ class QueryBuilder<T> implements PromiseLike<Result<T>> {
         }
       }
       this.store.tables.set(this.tableName, kept);
+      const link =
+        this.tableName === "transactions"
+          ? "transaction_id"
+          : this.tableName === "installments"
+            ? "installment_id"
+            : null;
+      if (link)
+        for (const r of this.store.table("pluggy_records"))
+          if (removed.some((row) => row.id === r[link])) r[link] = null;
       return this.shapeResult(removed);
     }
 
@@ -850,6 +862,8 @@ export function createFakeSupabaseClient(store: FakeSupabaseStore): {
       return new QueryBuilder(store, table);
     },
     rpc(name: string, args: Record<string, unknown>): Promise<Result<unknown>> {
+      if (name.startsWith("pluggy_"))
+        return Promise.resolve(pluggyRpc(store, name, args));
       if (name === "create_installment_purchase") {
         return Promise.resolve(
           createInstallmentPurchaseRpc(
@@ -917,5 +931,657 @@ export function createFakeSupabaseClient(store: FakeSupabaseStore): {
       }
       throw new Error(`fake-supabase: unsupported .rpc(${name})`);
     },
+  };
+}
+
+// Mirror the six guarded RPCs in 202612230000_pluggy_sync.sql. As elsewhere
+// in this fake, the seed represents the signed-in user's visible membership.
+type Payload =
+  Database["public"]["Functions"]["pluggy_apply_sync"]["Args"]["payload"];
+type Op = Payload["operations"][number];
+type Entry = Extract<Op, { type: "create_transaction" }>["entry"];
+type Ingest = Exclude<
+  Op,
+  { type: "update" | "replace_id" | "missing" | "dismiss" }
+>;
+
+function check(condition: unknown): asserts condition {
+  if (!condition) throw new Error("Invalid Pluggy operation");
+}
+function removeRow(rows: Row[], target: Row) {
+  const index = rows.indexOf(target);
+  if (index >= 0) rows.splice(index, 1);
+}
+
+function pluggyRpc(
+  store: FakeSupabaseStore,
+  name: string,
+  args: Row,
+): Result<unknown> {
+  const before = structuredClone(store.tables);
+  try {
+    return { data: executePluggy(store, name, args), error: null };
+  } catch {
+    store.tables.clear();
+    for (const [key, rows] of before) store.tables.set(key, rows);
+    return { data: null, error: { message: "Pluggy sync failed" } };
+  }
+}
+
+function executePluggy(store: FakeSupabaseStore, name: string, args: Row) {
+  const connections = store.table("pluggy_connections");
+  const accounts = store.table("pluggy_accounts");
+  const records = store.table("pluggy_records");
+  const conn = connections.find((c) => c.id === args.target_connection_id);
+  const home = conn?.household_id ?? args.target_household_id;
+  const member = store
+    .table("household_members")
+    .find((m) => m.household_id === home && m.is_active);
+  check(member?.user_id);
+  const now = new Date().toISOString();
+  if (name === "pluggy_connect") return pluggyConnect(store, args, member);
+  if (name === "pluggy_verify_records")
+    return pluggyVerify(records, args, home, now);
+  if (name === "pluggy_delete_plan") return pluggyDeletePlan(store, args, home);
+  check(conn);
+  if (name === "pluggy_begin_sync") {
+    if (
+      conn.sync_run_id &&
+      Date.parse(String(conn.sync_started_at)) >= Date.now() - 600000
+    )
+      return null;
+    Object.assign(conn, {
+      sync_run_id: randomUUID(),
+      sync_started_at: now,
+      updated_at: now,
+    });
+    return conn.sync_run_id;
+  }
+  check(args.target_run_id && args.target_run_id === conn.sync_run_id);
+  Object.assign(conn, {
+    sync_run_id: null,
+    sync_started_at: null,
+    updated_at: now,
+  });
+  if (name === "pluggy_fail_sync") {
+    conn.last_error = args.error_code;
+    return;
+  }
+  const account = accounts.find(
+    (a) => a.connection_id === conn.id && a.household_id === home,
+  );
+  check(name === "pluggy_apply_sync" && account?.credit_card_id);
+  const payload = args.payload as Payload;
+  check(
+    typeof payload.complete === "boolean" && Array.isArray(payload.operations),
+  );
+  const counts = applyOperations(store, account, member.user_id, payload);
+  conn.last_error = null;
+  conn.activated_at ??= now;
+  if (payload.complete)
+    Object.assign(conn, {
+      last_synced_at: now,
+      bank_updated_at: payload.bankUpdatedAt,
+      consent_expires_at: payload.consentExpiresAt,
+    });
+  return counts;
+}
+
+function pluggyConnect(store: FakeSupabaseStore, args: Row, member: Row) {
+  const home = member.household_id;
+  const connections = store.table("pluggy_connections");
+  const accounts = store.table("pluggy_accounts");
+  const existing = connections.find((c) => c.item_id === args.target_item_id);
+  const mapped = accounts.find(
+    (a) =>
+      a.credit_card_id === args.target_credit_card_id ||
+      a.pluggy_account_id === args.target_pluggy_account_id,
+  );
+  if (existing) {
+    check(
+      existing.household_id === home &&
+        mapped?.connection_id === existing.id &&
+        mapped?.credit_card_id === args.target_credit_card_id &&
+        mapped?.pluggy_account_id === args.target_pluggy_account_id,
+    );
+    return existing.id;
+  }
+  check(
+    !mapped &&
+      store
+        .table("credit_cards")
+        .some(
+          (c) => c.id === args.target_credit_card_id && c.household_id === home,
+        ),
+  );
+  const id = randomUUID();
+  connections.push(
+    store.materialize({
+      id,
+      household_id: home,
+      owner_user_id: member.user_id,
+      item_id: args.target_item_id,
+      bank_name: args.target_bank_name,
+      activated_at: null,
+      last_synced_at: null,
+      last_error: null,
+      sync_run_id: null,
+      sync_started_at: null,
+      bank_updated_at: null,
+      consent_expires_at: null,
+    }),
+  );
+  accounts.push({
+    id: randomUUID(),
+    household_id: home,
+    connection_id: id,
+    credit_card_id: args.target_credit_card_id,
+    account_id: null,
+    pluggy_account_id: args.target_pluggy_account_id,
+    start_bill_month: args.target_start_bill_month,
+  });
+  return id;
+}
+
+function pluggyVerify(records: Row[], args: Row, home: unknown, now: string) {
+  check(args.source === "user" || args.source === "ofx");
+  let count = 0;
+  for (const id of new Set(args.record_ids as string[])) {
+    const r = records.find((row) => row.id === id && row.household_id === home);
+    check(r);
+    if (r.state === "linked" && !r.verified_at) {
+      Object.assign(r, { verified_at: now, verified_by: args.source });
+      count++;
+    }
+  }
+  return count;
+}
+
+function pluggyDeletePlan(store: FakeSupabaseStore, args: Row, home: unknown) {
+  const records = store.table("pluggy_records");
+  const groups = store.table("installment_groups");
+  const group = groups.find(
+    (g) => g.id === args.target_group_id && g.household_id === home,
+  );
+  check(group);
+  const parcels = store
+    .table("installments")
+    .filter((i) => i.installment_group_id === group.id);
+  const linked = records.filter(
+    (r) =>
+      r.household_id === home && parcels.some((i) => i.id === r.installment_id),
+  );
+  check(
+    parcels.every((p) => p.household_id === home) &&
+      linked.some((r) => r.applied_occurred_on),
+  );
+  for (const r of linked)
+    Object.assign(r, { state: "dismissed", installment_id: null });
+  for (const p of parcels) removeRow(store.table("installments"), p);
+  removeRow(groups, group);
+  return;
+}
+
+function bankFacts(e: Entry, held: boolean) {
+  check(
+    e.pluggyTransactionId &&
+      e.amountCents > 0 &&
+      Number.isSafeInteger(e.amountCents) &&
+      ["PENDING", "POSTED"].includes(e.status) &&
+      ["income", "expense"].includes(e.kind),
+  );
+  if (e.installment)
+    check(
+      e.installment.count > 1 &&
+        e.installment.number > 0 &&
+        e.installment.number <= e.installment.count,
+    );
+  return {
+    pluggy_transaction_id: e.pluggyTransactionId,
+    pluggy_bill_id: e.pluggyBillId,
+    status: e.status,
+    kind: e.kind,
+    amount_cents: e.amountCents,
+    occurred_on: e.occurredOn,
+    bill_month: e.billMonth,
+    description_key: e.descriptionKey,
+    plan_key: e.installment?.planKey ?? null,
+    installment_number: e.installment?.number ?? null,
+    installment_count: e.installment?.count ?? null,
+    purchased_on: e.installment?.purchasedOn ?? null,
+    held_description: held ? e.description : null,
+    missing_since: null,
+  };
+}
+
+function appFingerprint(row: Row, g?: Row) {
+  const values = [
+    row.amount_cents,
+    g ? row.due_month : row.occurred_on,
+    row.description,
+    row.category_id,
+    row.subcategory_id,
+    row.responsibility_scope,
+    row.responsible_user_id,
+  ];
+  if (g)
+    values.push(
+      g.id,
+      g.purchased_on,
+      g.description,
+      g.purchase_description,
+      g.category_id,
+      g.subcategory_id,
+      g.responsibility_scope,
+      g.responsible_user_id,
+    );
+  else values.push(row.kind, row.credit_card_id);
+  const json =
+    "[" + values.map((v) => JSON.stringify(v ?? null)).join(", ") + "]";
+  return createHash("sha256").update(json).digest("hex");
+}
+
+function applyOperations(
+  store: FakeSupabaseStore,
+  account: Row,
+  userId: unknown,
+  payload: Payload,
+) {
+  const now = new Date().toISOString();
+  const { household_id, credit_card_id, pluggy_account_id } = account;
+  const sameCard = (r: Row) =>
+    r.household_id === household_id && r.credit_card_id === credit_card_id;
+  const scope = { household_id, credit_card_id, created_by_user_id: userId };
+  const records = store.table("pluggy_records");
+  const transactions = store.table("transactions");
+  const groups = store.table("installment_groups");
+  const parcels = store.table("installments");
+  const claims = store.table("import_item_claims");
+  const byBankId = (id: string) =>
+    records.find((r) => r.pluggy_transaction_id === id);
+  const groupFor = (id: unknown) =>
+    groups.find((g) => sameCard(g) && g.id === id);
+
+  function insert(rows: Row[], fields: Row) {
+    const row = store.materialize({ ...scope, id: randomUUID(), ...fields });
+    rows.push(row);
+    return row;
+  }
+  function details(
+    op: Extract<Op, { type: "create_plan" | "create_transaction" }>,
+    e: Entry,
+  ) {
+    const { categoryId, subcategoryId } = op.category;
+    if (categoryId)
+      check(
+        store
+          .table("categories")
+          .some((c) => c.household_id === household_id && c.id === categoryId),
+      );
+    if (subcategoryId)
+      check(
+        store
+          .table("subcategories")
+          .some(
+            (c) =>
+              c.household_id === household_id &&
+              c.id === subcategoryId &&
+              c.category_id === categoryId,
+          ),
+      );
+    return {
+      description: e.description,
+      category_id: categoryId,
+      subcategory_id: subcategoryId,
+      responsibility_scope: "household",
+      responsible_user_id: null,
+    };
+  }
+  function copyDetails(row: Row) {
+    const {
+      description,
+      category_id,
+      subcategory_id,
+      responsibility_scope,
+      responsible_user_id,
+    } = row;
+    return {
+      description,
+      category_id,
+      subcategory_id,
+      responsibility_scope,
+      responsible_user_id,
+    };
+  }
+
+  function writeTransaction(
+    op: Extract<Op, { type: "create_transaction" | "link_transaction" }>,
+    e: Entry,
+    r: Row,
+  ) {
+    let row: Row;
+    check(!e.installment);
+    if (op.type === "create_transaction") {
+      row = insert(transactions, {
+        ...details(op, e),
+        amount_cents: e.amountCents,
+        kind: e.kind,
+        occurred_on: e.occurredOn,
+        installment_id: null,
+        account_id: null,
+        bill_month: null,
+      });
+      r.applied_occurred_on = e.occurredOn;
+    } else {
+      const t = transactions.find(
+        (t) => sameCard(t) && t.kind === e.kind && t.id === op.transactionId,
+      );
+      check(t && !records.some((r) => r.transaction_id === t.id));
+      row = t;
+    }
+    row.invoice_month = row.bank_invoice_month = e.billMonth;
+    r.transaction_id = row.id;
+
+    return row;
+  }
+
+  function insertParcel(
+    group: Row,
+    op: Extract<
+      Op,
+      { type: "create_plan" | "add_parcel" | "convert_transaction" }
+    >,
+    e: Entry,
+    r: Row,
+  ) {
+    const { number, count } = e.installment!;
+    check(
+      group.installment_count === count &&
+        !parcels.some(
+          (i) => i.installment_group_id === group.id && i.number === number,
+        ),
+    );
+    const peers = parcels.filter((i) => i.installment_group_id === group.id);
+    if (
+      op.type !== "add_parcel" ||
+      peers.some((p) =>
+        records.some(
+          (r) =>
+            r.installment_id === p.id &&
+            r.applied_occurred_on &&
+            r.pluggy_account_id === pluggy_account_id,
+        ),
+      )
+    ) {
+      r.applied_occurred_on = group.purchased_on;
+      if (
+        op.type === "add_parcel" &&
+        !peers.some((p) => Number(p.number) > number)
+      )
+        group.total_amount_cents =
+          Number(group.total_amount_cents) + e.amountCents;
+    }
+    return insert(parcels, {
+      ...copyDetails(group),
+      number,
+      installment_group_id: group.id,
+      amount_cents: e.amountCents,
+      installment_count: count,
+    });
+  }
+
+  function newGroup(
+    op: Extract<Op, { type: "create_plan" | "convert_transaction" }>,
+    e: Entry,
+  ) {
+    const { count, purchasedOn } = e.installment!;
+    let converted: Row | undefined;
+    if (op.type === "convert_transaction") {
+      converted = transactions.find(
+        (t) =>
+          sameCard(t) &&
+          t.kind === "expense" &&
+          t.id === op.transactionId &&
+          t.amount_cents === op.totalAmountCents,
+      );
+      check(
+        converted &&
+          !records.some((r) => r.transaction_id === op.transactionId),
+      );
+    }
+    const group = insert(groups, {
+      ...(op.type === "create_plan" ? details(op, e) : copyDetails(converted!)),
+      purchased_on: purchasedOn,
+      total_amount_cents: op.totalAmountCents,
+      installment_count: count,
+    });
+
+    return { group, converted };
+  }
+
+  function ingest(op: Ingest) {
+    const entries = "entries" in op ? op.entries : [op.entry];
+    check(entries.length);
+    let group: Row | undefined, converted: Row | undefined;
+    let wrote = 0;
+    for (const e of entries) {
+      let r = byBankId(e.pluggyTransactionId);
+      if (r) {
+        check(r.pluggy_account_id === pluggy_account_id);
+        if (r.state !== "conflict") continue;
+      } else {
+        r = {
+          id: randomUUID(),
+          household_id,
+          pluggy_account_id,
+          transaction_id: null,
+          installment_id: null,
+          applied_occurred_on: null,
+          applied_amount_cents: null,
+          applied_fingerprint: null,
+          verified_at: null,
+          verified_by: null,
+        };
+        records.push(r);
+      }
+      wrote++;
+      Object.assign(r, bankFacts(e, op.type === "hold"), {
+        last_seen_at: now,
+        state: op.type === "hold" ? "conflict" : "linked",
+      });
+      if (op.type === "hold") continue;
+      if (
+        ["link_transaction", "link_parcel", "convert_transaction"].includes(
+          op.type,
+        )
+      )
+        Object.assign(r, { verified_at: now, verified_by: "link" });
+      let row: Row;
+      if (op.type === "create_transaction" || op.type === "link_transaction") {
+        row = writeTransaction(op, e, r);
+      } else {
+        check(e.installment && e.kind === "expense");
+        const { number, count, planKey } = e.installment;
+        if (op.type === "link_parcel") {
+          const parcel = parcels.find(
+            (i) =>
+              sameCard(i) &&
+              i.id === op.installmentId &&
+              i.number === number &&
+              i.installment_count === count,
+          );
+          check(parcel && !records.some((r) => r.installment_id === parcel.id));
+          group = groupFor(parcel.installment_group_id);
+          check(group);
+          row = parcel;
+        } else {
+          if (op.type === "add_parcel") group = groupFor(op.groupId);
+          else {
+            check(planKey === entries[0]!.installment?.planKey);
+            if (!group) ({ group, converted } = newGroup(op, e));
+          }
+          check(group);
+          row = insertParcel(group, op, e, r);
+        }
+        row.due_month = e.billMonth;
+        r.installment_id = row.id;
+      }
+      if (row.amount_cents === e.amountCents)
+        r.applied_amount_cents = e.amountCents;
+      r.applied_fingerprint = appFingerprint(row, group);
+    }
+    if (group) check(wrote === entries.length);
+    if (converted) {
+      for (const claim of claims)
+        if (claim.transaction_id === converted.id)
+          Object.assign(claim, {
+            transaction_id: null,
+            installment_group_id: group!.id,
+            artifact_kind: "installment_group",
+          });
+      removeRow(transactions, converted);
+    }
+    return wrote > 0;
+  }
+
+  function missing(
+    r: Row,
+    row: Row | undefined,
+    g: Row | undefined,
+    pristine: boolean,
+  ) {
+    if (r.state === "conflict") {
+      removeRow(records, r);
+      return false;
+    }
+    const claimed = claims.some((c) =>
+      g
+        ? c.installment_group_id === g.id
+        : c.transaction_id === r.transaction_id,
+    );
+    if (
+      !payload.complete ||
+      !row ||
+      !pristine ||
+      r.verified_at ||
+      r.state !== "linked" ||
+      claimed
+    ) {
+      r.missing_since ??= now;
+      return false;
+    }
+    removeRow(records, r);
+    removeRow(g ? parcels : transactions, row);
+    if (g) {
+      if (!parcels.some((i) => i.installment_group_id === g.id))
+        removeRow(groups, g);
+      else if (r.applied_occurred_on)
+        g.total_amount_cents =
+          Number(g.total_amount_cents) - Number(row.amount_cents);
+    }
+    return true;
+  }
+  function changeRecord(r: Row, op: Extract<Op, { recordId: string }>) {
+    const row = r.transaction_id
+      ? transactions.find((t) => sameCard(t) && t.id === r.transaction_id)
+      : parcels.find((i) => sameCard(i) && i.id === r.installment_id);
+    const g = r.installment_id
+      ? groupFor(row?.installment_group_id)
+      : undefined;
+    const pristine =
+      row &&
+      (!r.installment_id || g) &&
+      appFingerprint(row, g) === r.applied_fingerprint;
+    if (op.type === "missing") return missing(r, row, g, !!pristine);
+    const facts = bankFacts(op.entry, r.state === "conflict");
+    const old = byBankId(op.entry.pluggyTransactionId);
+    check((!old || old === r) && (op.type === "replace_id" || old === r));
+    const changed = Object.entries(facts).some(
+      ([k, v]) => k !== "pluggy_transaction_id" && r[k] !== v,
+    );
+    if (!changed && old === r) return false;
+    Object.assign(r, facts, { last_seen_at: now });
+    if (!changed) return false;
+    if (row && (!r.installment_id || g)) {
+      if (row.amount_cents === r.applied_amount_cents) {
+        if (g && r.applied_occurred_on)
+          g.total_amount_cents =
+            Number(g.total_amount_cents) +
+            op.entry.amountCents -
+            Number(row.amount_cents);
+        row.amount_cents = r.applied_amount_cents = op.entry.amountCents;
+      }
+      if (g) row.due_month = op.entry.billMonth;
+      else {
+        if (row.occurred_on === r.applied_occurred_on)
+          row.occurred_on = r.applied_occurred_on = op.entry.occurredOn;
+        row.invoice_month = row.bank_invoice_month = op.entry.billMonth;
+      }
+      if (pristine) r.applied_fingerprint = appFingerprint(row, g);
+    }
+    return true;
+  }
+
+  const linkedPlans = new Set<string>(),
+    updatedPlans = new Set<string>();
+  let created = 0,
+    linked = 0,
+    updated = 0,
+    removed = 0;
+  for (const op of payload.operations) {
+    if ("recordId" in op) {
+      const r = records.find(
+        (r) =>
+          r.id === op.recordId && r.pluggy_account_id === pluggy_account_id,
+      );
+      check(r);
+      if (!changeRecord(r, op)) continue;
+      if (op.type === "missing") {
+        removed++;
+        continue;
+      }
+    } else if (op.type === "dismiss") {
+      check(op.pluggyTransactionIds.length);
+      for (const id of op.pluggyTransactionIds) {
+        const r = byBankId(id);
+        check(r && r.pluggy_account_id === pluggy_account_id);
+        if (r.state === "conflict")
+          Object.assign(r, { state: "dismissed", held_description: null });
+      }
+    } else if (ingest(op)) {
+      if (op.type === "create_transaction" || op.type === "create_plan")
+        created++;
+      if (op.type === "link_transaction" || op.type === "convert_transaction")
+        linked++;
+      if (op.type === "link_parcel")
+        linkedPlans.add(op.entry.installment!.planKey);
+    } else continue;
+    if (
+      op.type === "update" ||
+      op.type === "replace_id" ||
+      op.type === "add_parcel"
+    ) {
+      if (op.entry.installment) updatedPlans.add(op.entry.installment.planKey);
+      else updated++;
+    }
+  }
+  const conflicts = new Set(
+    records
+      .filter(
+        (r) =>
+          r.pluggy_account_id === pluggy_account_id && r.state === "conflict",
+      )
+      .map((r) =>
+        r.plan_key == null
+          ? "single:" + String(r.id)
+          : "plan:" + String(r.plan_key),
+      ),
+  ).size;
+  return {
+    created,
+    linked: linked + linkedPlans.size,
+    updated: updated + updatedPlans.size,
+    removed,
+    conflicts,
   };
 }

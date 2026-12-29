@@ -105,6 +105,11 @@ function mockClient(
           operations.push(["order", column]);
           return query;
         },
+        limit(count: number) {
+          operations.push(["limit", count]);
+          filtered = filtered.slice(0, count);
+          return query;
+        },
         range(from: number, to: number) {
           ranged = true;
           operations.push(["range", from, to]);
@@ -263,7 +268,7 @@ describe("card bill repositories", () => {
     expect(calls).toEqual([]);
   });
 
-  it("sums invoice attribution and parcels using existing expense sign rules (C27, C28, E17)", async () => {
+  it("sums invoice attribution and parcels subtracting card income (C27, C28, E17)", async () => {
     const { client, calls } = mockClient({
       transactions: [
         charge(1000, "2026-11"),
@@ -291,7 +296,7 @@ describe("card bill repositories", () => {
     });
     expect(
       await getCardBillCharges(client, HOUSEHOLD, "card-1", "2026-11"),
-    ).toBe(1050);
+    ).toBe(550);
     expect(
       await getCardBillCharges(client, HOUSEHOLD, "card-1", "2026-10"),
     ).toBe(300);

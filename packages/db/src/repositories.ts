@@ -40,6 +40,7 @@ import {
 } from "@family-finance/domain";
 import type {
   Database,
+  PluggyRecordRow,
   TransactionRow,
   TransactionInsert,
   CategoryRow,
@@ -223,9 +224,7 @@ export type CardPressure = {
 /**
  * Reduce this month's card-paid transactions and due installments into a single
  * card-pressure figure. Pure: callers fetch the rows (RLS-scoped) and pass them
- * here. Only `expense` card transactions count toward direct pressure; refunds
- * on a card (income) are ignored to keep the "how much the cards cost" reading
- * honest.
+ * here. Refunds reduce direct charges. Bill payments are transfers.
  */
 export function summarizeCardPressure(
   month: string,
@@ -236,6 +235,8 @@ export function summarizeCardPressure(
   for (const tx of cardTransactions) {
     if (tx.kind === "expense") {
       directCents += tx.amount_cents;
+    } else if (tx.kind === "income") {
+      directCents -= tx.amount_cents;
     }
   }
   let installmentCents = 0;
@@ -391,12 +392,14 @@ export function needsReview(
  */
 const PAGE_SIZE = 1000;
 
-async function fetchAllRows<T>(
+type RowPage<T> = PromiseLike<{
+  data: T[] | null;
+  error: { message: string } | null;
+}>;
+
+export async function fetchAllRows<T>(
   label: string,
-  pageQuery: (
-    from: number,
-    to: number,
-  ) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+  pageQuery: (from: number, to: number) => RowPage<T>,
 ): Promise<T[]> {
   const all: T[] = [];
   for (let from = 0; ; from += PAGE_SIZE) {
@@ -411,6 +414,20 @@ async function fetchAllRows<T>(
     }
   }
   return all;
+}
+
+// Small catalogues normally fit in one limited read. Continue with explicit
+// offsets when the first page is full, preserving the same sort and filters.
+function fetchCatalog<T>(
+  label: string,
+  query: () => {
+    limit(n: number): RowPage<T>;
+    range(from: number, to: number): RowPage<T>;
+  },
+) {
+  return fetchAllRows<T>(label, (from, to) =>
+    from === 0 ? query().limit(PAGE_SIZE) : query().range(from, to),
+  );
 }
 
 /**
@@ -443,16 +460,15 @@ export async function findCategoriesByHousehold(
   client: AppSupabaseClient,
   householdId: string,
 ): Promise<CategoryRow[]> {
-  const { data, error } = await client
-    .from("categories")
-    .select("*")
-    .eq("household_id", householdId)
-    .eq("is_active", true)
-    .order("name", { ascending: true });
-  if (error !== null) {
-    throw new Error(`findCategoriesByHousehold failed: ${error.message}`);
-  }
-  return (data ?? []) as CategoryRow[];
+  return fetchCatalog("findCategoriesByHousehold", () =>
+    client
+      .from("categories")
+      .select("*")
+      .eq("household_id", householdId)
+      .eq("is_active", true)
+      .order("name", { ascending: true })
+      .order("id"),
+  );
 }
 
 /** Look up active subcategories under one macro category. */
@@ -461,17 +477,16 @@ export async function findSubcategoriesByCategory(
   householdId: string,
   categoryId: string,
 ): Promise<SubcategoryRow[]> {
-  const { data, error } = await client
-    .from("subcategories")
-    .select("*")
-    .eq("household_id", householdId)
-    .eq("category_id", categoryId)
-    .eq("is_active", true)
-    .order("name", { ascending: true });
-  if (error !== null) {
-    throw new Error(`findSubcategoriesByCategory failed: ${error.message}`);
-  }
-  return (data ?? []) as SubcategoryRow[];
+  return fetchCatalog("findSubcategoriesByCategory", () =>
+    client
+      .from("subcategories")
+      .select("*")
+      .eq("household_id", householdId)
+      .eq("category_id", categoryId)
+      .eq("is_active", true)
+      .order("name", { ascending: true })
+      .order("id"),
+  );
 }
 
 /**
@@ -1100,16 +1115,15 @@ export async function listActiveCategorizationMemory(
   client: AppSupabaseClient,
   householdId: string,
 ): Promise<CategorizationMemoryRow[]> {
-  const { data, error } = await client
-    .from("categorization_memory")
-    .select("*")
-    .eq("household_id", householdId)
-    .eq("is_active", true)
-    .order("pattern", { ascending: true });
-  if (error !== null) {
-    throw new Error(`listActiveCategorizationMemory failed: ${error.message}`);
-  }
-  return (data ?? []) as CategorizationMemoryRow[];
+  return fetchCatalog("listActiveCategorizationMemory", () =>
+    client
+      .from("categorization_memory")
+      .select("*")
+      .eq("household_id", householdId)
+      .eq("is_active", true)
+      .order("pattern", { ascending: true })
+      .order("id"),
+  );
 }
 
 /** Active, explicitly learned source-label mappings for import preview. */
@@ -1587,15 +1601,14 @@ export async function listCreditCards(
   client: AppSupabaseClient,
   householdId: string,
 ): Promise<CreditCardRow[]> {
-  const { data, error } = await client
-    .from("credit_cards")
-    .select("*")
-    .eq("household_id", householdId)
-    .order("name", { ascending: true });
-  if (error !== null) {
-    throw new Error(`listCreditCards failed: ${error.message}`);
-  }
-  return (data ?? []) as CreditCardRow[];
+  return fetchCatalog("listCreditCards", () =>
+    client
+      .from("credit_cards")
+      .select("*")
+      .eq("household_id", householdId)
+      .order("name", { ascending: true })
+      .order("id"),
+  );
 }
 
 /**
@@ -1791,6 +1804,7 @@ export async function getCardPressure(
       .not("credit_card_id", "is", null)
       .gte("occurred_on", start)
       .lte("occurred_on", end)
+      .order("id")
       .range(from, to),
   );
 
@@ -1802,6 +1816,7 @@ export async function getCardPressure(
         .select("amount_cents")
         .eq("household_id", householdId)
         .eq("due_month", month)
+        .order("id")
         .range(from, to),
   );
 
@@ -1832,6 +1847,7 @@ export async function getCardPressureForCard(
       .eq("credit_card_id", creditCardId)
       .gte("occurred_on", start)
       .lte("occurred_on", end)
+      .order("id")
       .range(from, to),
   );
 
@@ -1844,6 +1860,7 @@ export async function getCardPressureForCard(
         .eq("household_id", householdId)
         .eq("credit_card_id", creditCardId)
         .eq("due_month", month)
+        .order("id")
         .range(from, to),
   );
 
@@ -2030,12 +2047,68 @@ export type TransactionFilters = {
   search?: string;
 };
 
+export type SyncInfo = {
+  verified: boolean;
+  missing: boolean;
+  bankAmountCents: number | null;
+  bankOccurredOn: string | null;
+  recordIds: string[];
+  createdBySync: boolean;
+};
+
+async function linkedRecords(
+  client: AppSupabaseClient,
+  householdId: string,
+  column: "transaction_id" | "installment_id",
+  ids: string[],
+) {
+  const byId = new Map<string, PluggyRecordRow>();
+  for (let i = 0; i < ids.length; i += 100) {
+    const batch = ids.slice(i, i + 100);
+    const rows = await fetchAllRows("linkedRecords", (from, to) =>
+      client
+        .from("pluggy_records")
+        .select("*")
+        .eq("household_id", householdId)
+        .eq("state", "linked")
+        .in(column, batch)
+        .order("id")
+        .range(from, to),
+    );
+    for (const row of rows) byId.set(row[column]!, row);
+  }
+  return byId;
+}
+
+function syncInfo(
+  records: PluggyRecordRow[],
+  amountDelta: number,
+  amount: number,
+  date: string,
+): SyncInfo | null {
+  if (!records.length) return null;
+  const created = records.find((r) => r.applied_occurred_on !== null);
+  const bankDate = created?.purchased_on ?? created?.occurred_on;
+  return {
+    verified: records.some((r) => r.verified_at !== null),
+    missing: records.some((r) => r.missing_since !== null),
+    bankAmountCents: amountDelta === 0 ? null : amount + amountDelta,
+    bankOccurredOn:
+      created && date !== created.applied_occurred_on && date !== bankDate
+        ? (bankDate ?? null)
+        : null,
+    recordIds: records.map((r) => r.id),
+    createdBySync: created !== undefined,
+  };
+}
+
 /**
  * A listing row for the Transações screen: the domain-shaped transaction plus
  * the linkage fields the table renders/edits (payment source, parcela link,
  * current responsibility).
  */
 export type TransactionListItem = PersistedTransaction & {
+  sync: SyncInfo | null;
   accountId: string | null;
   creditCardId: string | null;
   /** Non-null marks a parcela row (delete is refused for these). */
@@ -2049,6 +2122,7 @@ export type TransactionListItem = PersistedTransaction & {
  * are editable via `updateInstallmentGroup`; everything else is read-only.
  */
 export type InstallmentPurchaseListItem = {
+  sync: SyncInfo | null;
   purchaseDescription?: string | null;
   id: string;
   householdId: string;
@@ -2084,6 +2158,7 @@ export function mapTransactionListItem(
 ): TransactionListItem {
   return {
     ...mapTransactionRow(row),
+    sync: null,
     accountId: row.account_id,
     creditCardId: row.credit_card_id,
     installmentId: row.installment_id,
@@ -2095,13 +2170,29 @@ export function mapTransactionListItem(
 function mapInstallmentPurchaseListItem(
   group: InstallmentGroupRow,
   installments: InstallmentRow[],
+  linked: Map<string, PluggyRecordRow>,
 ): InstallmentPurchaseListItem {
   const groupInstallments = installments
     .filter((parcel) => parcel.installment_group_id === group.id)
     .sort((a, b) => a.number - b.number);
   const first = groupInstallments[0] ?? null;
   const last = groupInstallments[groupInstallments.length - 1] ?? null;
+  const records: PluggyRecordRow[] = [];
+  let delta = 0;
+  // Preserve estimates for earlier parcels which never arrived from the bank.
+  for (const parcel of groupInstallments) {
+    const record = linked.get(parcel.id);
+    if (!record) continue;
+    records.push(record);
+    delta += record.amount_cents - parcel.amount_cents;
+  }
   return {
+    sync: syncInfo(
+      records,
+      delta,
+      group.total_amount_cents,
+      group.purchased_on,
+    ),
     id: group.id,
     householdId: group.household_id,
     description: group.description,
@@ -2186,13 +2277,31 @@ export async function findTransactionsFiltered(
   const { data, error, count } = await query
     .order("occurred_on", { ascending: false })
     .order("created_at", { ascending: false })
+    .order("id")
     .range(from, from + pageSize - 1);
   if (error !== null) {
     throw new Error(`findTransactionsFiltered failed: ${error.message}`);
   }
 
+  const rows = (data ?? []).map(mapTransactionListItem);
+  const linked = await linkedRecords(
+    client,
+    householdId,
+    "transaction_id",
+    rows.map((row) => row.id),
+  );
+  for (const row of rows) {
+    const record = linked.get(row.id);
+    if (record)
+      row.sync = syncInfo(
+        [record],
+        record.amount_cents - row.amount.cents,
+        row.amount.cents,
+        row.occurredOn,
+      );
+  }
   return {
-    rows: ((data ?? []) as TransactionRow[]).map(mapTransactionListItem),
+    rows,
     total: count ?? 0,
     page,
     pageSize,
@@ -2266,16 +2375,14 @@ export async function findInstallmentPurchasesFiltered(
     );
   }
 
-  const { data, error } = await query
+  const ordered = query
     .order("purchased_on", { ascending: false })
-    .order("created_at", { ascending: false });
-  if (error !== null) {
-    throw new Error(
-      `findInstallmentPurchasesFiltered failed: ${error.message}`,
-    );
-  }
-
-  const groups = (data ?? []) as InstallmentGroupRow[];
+    .order("created_at", { ascending: false })
+    .order("id");
+  const groups = await fetchAllRows(
+    "findInstallmentPurchasesFiltered",
+    (from, to) => ordered.range(from, to),
+  );
   if (groups.length === 0) {
     return [];
   }
@@ -2287,6 +2394,7 @@ export async function findInstallmentPurchasesFiltered(
         .from("installments")
         .select("*")
         .eq("household_id", householdId)
+        .order("id")
         .range(from, to),
   );
   const groupIds = new Set(groups.map((group) => group.id));
@@ -2294,8 +2402,14 @@ export async function findInstallmentPurchasesFiltered(
     groupIds.has(parcel.installment_group_id),
   );
 
+  const linked = await linkedRecords(
+    client,
+    householdId,
+    "installment_id",
+    matchingInstallments.map((row) => row.id),
+  );
   return groups.map((group) =>
-    mapInstallmentPurchaseListItem(group, matchingInstallments),
+    mapInstallmentPurchaseListItem(group, matchingInstallments, linked),
   );
 }
 

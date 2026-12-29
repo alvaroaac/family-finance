@@ -140,6 +140,7 @@ function renderTable(overrides: {
   kind: "expense" | "income";
 }): string {
   const row: TransactionListItem = {
+    sync: null,
     id: "tx-1",
     householdId: "00000000-0000-0000-0000-000000000001",
     description: "Mercado",
@@ -192,6 +193,7 @@ describe("TransactionsTable: payment select", () => {
 
   it("shows plain text (no select) for a transfer row — card-bill payment, both instruments fixed", () => {
     const row: TransactionListItem = {
+      sync: null,
       id: "tx-transfer-1",
       householdId: "00000000-0000-0000-0000-000000000001",
       description: "Pagamento fatura Nubank",
@@ -229,6 +231,7 @@ describe("TransactionsTable: payment select", () => {
     "renders both purchase descriptions (label: %s)",
     (purchaseDescription) => {
       const row: TransactionLedgerItem = {
+        sync: null,
         itemType: "installment_purchase",
         id: "group-1",
         householdId: "00000000-0000-0000-0000-000000000001",
