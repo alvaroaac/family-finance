@@ -169,16 +169,30 @@ describe("monthDateRange", () => {
 describe("summarizeMonth", () => {
   it("sums income and expense and computes balance, ignoring transfers", () => {
     const summary = summarizeMonth("2026-06", [
-      { kind: "income", amount_cents: 300000 },
-      { kind: "expense", amount_cents: 1599 },
-      { kind: "expense", amount_cents: 5000 },
-      { kind: "transfer", amount_cents: 99999 },
+      { kind: "income", amount_cents: 300000, credit_card_id: null },
+      { kind: "expense", amount_cents: 1599, credit_card_id: null },
+      { kind: "expense", amount_cents: 5000, credit_card_id: null },
+      { kind: "transfer", amount_cents: 99999, credit_card_id: null },
     ]);
     expect(summary).toEqual({
       month: "2026-06",
       incomeCents: 300000,
       expenseCents: 6599,
       balanceCents: 293401,
+    });
+  });
+
+  it("subtracts a card refund from expenses instead of adding income", () => {
+    expect(
+      summarizeMonth("2026-06", [
+        { kind: "income", amount_cents: 300000, credit_card_id: null },
+        { kind: "expense", amount_cents: 5000, credit_card_id: "card" },
+        { kind: "income", amount_cents: 2000, credit_card_id: "card" },
+      ]),
+    ).toMatchObject({
+      incomeCents: 300000,
+      expenseCents: 3000,
+      balanceCents: 297000,
     });
   });
 
@@ -1793,6 +1807,7 @@ describe("getMonthlySummary pagination (review: no 1000-row cap on money sums)",
         gte: () => b,
         lte: () => b,
         not: () => b,
+        order: () => b,
         range(from: number, to: number) {
           rangeFrom = from;
           rangeTo = to;

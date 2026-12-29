@@ -175,19 +175,22 @@ export type MonthlySummary = {
  * Reduce a set of transaction rows into a monthly income/expense/balance
  * summary. Pure: callers fetch the month's rows (via RLS) and pass them here,
  * which keeps the aggregation logic testable without a database. `transfer`
- * rows are ignored for the income/expense totals.
+ * rows are ignored for the income/expense totals, and a card refund reduces
+ * expenses instead of counting as income.
  */
 export function summarizeMonth(
   month: string,
-  rows: Pick<TransactionRow, "kind" | "amount_cents">[],
+  rows: Pick<TransactionRow, "kind" | "amount_cents" | "credit_card_id">[],
 ): MonthlySummary {
   let incomeCents = 0;
   let expenseCents = 0;
   for (const row of rows) {
-    if (row.kind === "income") {
-      incomeCents += row.amount_cents;
-    } else if (row.kind === "expense") {
+    if (row.kind === "expense") {
       expenseCents += row.amount_cents;
+    } else if (row.kind === "income" && row.credit_card_id !== null) {
+      expenseCents -= row.amount_cents;
+    } else if (row.kind === "income") {
+      incomeCents += row.amount_cents;
     }
   }
   return {
@@ -416,20 +419,6 @@ export async function fetchAllRows<T>(
   return all;
 }
 
-// Small catalogues normally fit in one limited read. Continue with explicit
-// offsets when the first page is full, preserving the same sort and filters.
-function fetchCatalog<T>(
-  label: string,
-  query: () => {
-    limit(n: number): RowPage<T>;
-    range(from: number, to: number): RowPage<T>;
-  },
-) {
-  return fetchAllRows<T>(label, (from, to) =>
-    from === 0 ? query().limit(PAGE_SIZE) : query().range(from, to),
-  );
-}
-
 /**
  * Persist a transaction from a validated domain draft and return the stored
  * row mapped back to a domain shape. RLS guarantees the insert is rejected if
@@ -460,15 +449,16 @@ export async function findCategoriesByHousehold(
   client: AppSupabaseClient,
   householdId: string,
 ): Promise<CategoryRow[]> {
-  return fetchCatalog("findCategoriesByHousehold", () =>
-    client
-      .from("categories")
-      .select("*")
-      .eq("household_id", householdId)
-      .eq("is_active", true)
-      .order("name", { ascending: true })
-      .order("id"),
-  );
+  const { data, error } = await client
+    .from("categories")
+    .select("*")
+    .eq("household_id", householdId)
+    .eq("is_active", true)
+    .order("name", { ascending: true });
+  if (error !== null) {
+    throw new Error(`findCategoriesByHousehold failed: ${error.message}`);
+  }
+  return (data ?? []) as CategoryRow[];
 }
 
 /** Look up active subcategories under one macro category. */
@@ -477,16 +467,17 @@ export async function findSubcategoriesByCategory(
   householdId: string,
   categoryId: string,
 ): Promise<SubcategoryRow[]> {
-  return fetchCatalog("findSubcategoriesByCategory", () =>
-    client
-      .from("subcategories")
-      .select("*")
-      .eq("household_id", householdId)
-      .eq("category_id", categoryId)
-      .eq("is_active", true)
-      .order("name", { ascending: true })
-      .order("id"),
-  );
+  const { data, error } = await client
+    .from("subcategories")
+    .select("*")
+    .eq("household_id", householdId)
+    .eq("category_id", categoryId)
+    .eq("is_active", true)
+    .order("name", { ascending: true });
+  if (error !== null) {
+    throw new Error(`findSubcategoriesByCategory failed: ${error.message}`);
+  }
+  return (data ?? []) as SubcategoryRow[];
 }
 
 /**
@@ -501,14 +492,15 @@ export async function getMonthlySummary(
 ): Promise<MonthlySummary> {
   const { start, end } = monthDateRange(month);
   const rows = await fetchAllRows<
-    Pick<TransactionRow, "kind" | "amount_cents">
+    Pick<TransactionRow, "kind" | "amount_cents" | "credit_card_id">
   >("getMonthlySummary", (from, to) =>
     client
       .from("transactions")
-      .select("kind, amount_cents")
+      .select("kind, amount_cents, credit_card_id")
       .eq("household_id", householdId)
       .gte("occurred_on", start)
       .lte("occurred_on", end)
+      .order("id")
       .range(from, to),
   );
   return summarizeMonth(month, rows);
@@ -1115,15 +1107,16 @@ export async function listActiveCategorizationMemory(
   client: AppSupabaseClient,
   householdId: string,
 ): Promise<CategorizationMemoryRow[]> {
-  return fetchCatalog("listActiveCategorizationMemory", () =>
-    client
-      .from("categorization_memory")
-      .select("*")
-      .eq("household_id", householdId)
-      .eq("is_active", true)
-      .order("pattern", { ascending: true })
-      .order("id"),
-  );
+  const { data, error } = await client
+    .from("categorization_memory")
+    .select("*")
+    .eq("household_id", householdId)
+    .eq("is_active", true)
+    .order("pattern", { ascending: true });
+  if (error !== null) {
+    throw new Error(`listActiveCategorizationMemory failed: ${error.message}`);
+  }
+  return (data ?? []) as CategorizationMemoryRow[];
 }
 
 /** Active, explicitly learned source-label mappings for import preview. */
@@ -1601,14 +1594,15 @@ export async function listCreditCards(
   client: AppSupabaseClient,
   householdId: string,
 ): Promise<CreditCardRow[]> {
-  return fetchCatalog("listCreditCards", () =>
-    client
-      .from("credit_cards")
-      .select("*")
-      .eq("household_id", householdId)
-      .order("name", { ascending: true })
-      .order("id"),
-  );
+  const { data, error } = await client
+    .from("credit_cards")
+    .select("*")
+    .eq("household_id", householdId)
+    .order("name", { ascending: true });
+  if (error !== null) {
+    throw new Error(`listCreditCards failed: ${error.message}`);
+  }
+  return (data ?? []) as CreditCardRow[];
 }
 
 /**

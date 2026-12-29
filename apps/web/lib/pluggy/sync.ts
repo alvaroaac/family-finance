@@ -295,10 +295,13 @@ async function loadCard(
   return { rows, ...appState(rows, records) };
 }
 
+// Only a settled item with a fully readable list proves that a purchase left
+// the bank. During a refresh, the list may be temporarily short.
 function protectSkipped(
   operations: Operation[],
   transactions: PluggyTransaction[],
   records: PluggyRecordRow[],
+  settled: boolean,
 ) {
   const malformed = transactions.includes(null);
   const present = new Set(transactions.map((tx) => tx?.id));
@@ -306,7 +309,7 @@ function protectSkipped(
   return operations.filter(
     (op) =>
       op.type !== "missing" ||
-      (!malformed && !present.has(ids.get(op.recordId))),
+      (settled && !malformed && !present.has(ids.get(op.recordId))),
   );
 }
 
@@ -349,7 +352,12 @@ async function prepare(context: BankContext, source: Connection) {
     records,
     entries,
     rows,
-    operations: protectSkipped(operations, transactions, records),
+    operations: protectSkipped(
+      operations,
+      transactions,
+      records,
+      item.status.trim().toUpperCase() === "UPDATED",
+    ),
     bankUpdatedAt: item.lastUpdatedAt ?? null,
     consentExpiresAt: item.consentExpiresAt ?? null,
     stats: {
@@ -390,7 +398,6 @@ export async function categorizeCreations(
 ) {
   const deadlineMs = Date.now() + 60_000;
   for (const batch of categoryBatches(operations)) {
-    if (Date.now() >= deadlineMs) break;
     const rows = batch.map(({ entry }, index) => ({
       key: String(index),
       description: entry.description,

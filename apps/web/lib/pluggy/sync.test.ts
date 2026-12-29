@@ -114,7 +114,7 @@ it("categorizes only new expenses in serial batches of 50 distinct descriptions 
   expect(refund.category.categoryId).toBeNull();
 });
 
-it("keeps failed and timed-out batches uncategorized", async () => {
+it("keeps failed batches uncategorized and still uses merchant memory after the time limit", async () => {
   vi.useFakeTimers();
   const rows = Array.from({ length: 101 }, (_, n) => purchase(n));
   vi.mocked(suggestCategories)
@@ -122,8 +122,14 @@ it("keeps failed and timed-out batches uncategorized", async () => {
     .mockImplementationOnce(async () => {
       vi.advanceTimersByTime(60000);
       return new Map();
+    })
+    .mockImplementationOnce(async ({ deadlineMs }) => {
+      expect(deadlineMs).toBeLessThanOrEqual(Date.now());
+      return new Map([["0", { categoryId: "known", subcategoryId: null }]]);
     });
   await categorizeCreations(context, "run", rows);
-  expect(suggestCategories).toHaveBeenCalledTimes(2);
-  expect(rows.every((r) => r.category.categoryId === null)).toBe(true);
+  expect(rows.map((r) => r.category.categoryId)).toEqual([
+    ...Array.from({ length: 100 }, () => null),
+    "known",
+  ]);
 });

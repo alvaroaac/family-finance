@@ -13,7 +13,7 @@
 
 import {
   findHouseholdIdForCurrentUser,
-  monthDateRange,
+  getMonthlySummary,
   getCardPressure,
   getObligationsPressure,
   findRecentTransactions,
@@ -114,32 +114,6 @@ function faturaView(overview: CardBillOverview): FaturaView {
 /** How many pending rows we count before capping (household scale: plenty). */
 const PENDING_COUNT_LIMIT = 200;
 
-// Direct card spending is net of refunds. Subtracting it from gross expenses
-// would incorrectly count each card refund as spending from an account.
-async function accountExpenses(
-  client: AppSupabaseClient,
-  householdId: string,
-  month: string,
-) {
-  const { start, end } = monthDateRange(month);
-  let total = 0;
-  for (let from = 0; ; from += 1000) {
-    const { data, error } = await client
-      .from("transactions")
-      .select("amount_cents")
-      .eq("household_id", householdId)
-      .eq("kind", "expense")
-      .is("credit_card_id", null)
-      .gte("occurred_on", start)
-      .lte("occurred_on", end)
-      .order("id")
-      .range(from, from + 999);
-    if (error) throw error;
-    for (const row of data) total += row.amount_cents;
-    if (data.length < 1000) return total;
-  }
-}
-
 /**
  * Compose the resumo dataset from the repositories. Exported separately from
  * `loadResumoData` so the integration tests can drive it against the fake
@@ -154,8 +128,8 @@ export async function buildResumoData(
   const previousMonth = shiftMonth(month, -1);
 
   const [
-    accountSpentCents,
-    previousAccountSpentCents,
+    summary,
+    previousSummary,
     pressure,
     previousPressure,
     faturaPairs,
@@ -163,8 +137,8 @@ export async function buildResumoData(
     pending,
     recent,
   ] = await Promise.all([
-    accountExpenses(client, householdId, month),
-    accountExpenses(client, householdId, previousMonth),
+    getMonthlySummary(client, householdId, month),
+    getMonthlySummary(client, householdId, previousMonth),
     getCardPressure(client, householdId, month),
     getCardPressure(client, householdId, previousMonth),
     getCardFaturaPairs(client, householdId, currentHouseholdDate(now)),
@@ -188,10 +162,18 @@ export async function buildResumoData(
     open: faturaView(open),
   }));
 
+  // Split without double counting: direct card purchases are already inside
+  // expenseCents, so the conta side subtracts them and the cartão side owns
+  // them (plus the parcelas due this month, which are not transactions).
+  const accountSpentCents = Math.max(
+    0,
+    summary.expenseCents - pressure.directCents,
+  );
   const cardSpentCents = pressure.totalCents;
   const totalSpentCents = accountSpentCents + cardSpentCents;
   const previousTotalCents =
-    previousAccountSpentCents + previousPressure.totalCents;
+    Math.max(0, previousSummary.expenseCents - previousPressure.directCents) +
+    previousPressure.totalCents;
 
   return {
     month,

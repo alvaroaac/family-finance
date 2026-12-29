@@ -469,7 +469,8 @@ Reading:
 
 - `bankAmountCents` is set only when the entry's amount differs from the bank's. `bankOccurredOn` is set only when the user edited the date of an entry sync created.
 - A plan is verified when any of its parcels is.
-- Bill totals subtract card income, in every place that uses `summarizeCardPressure`. A bill's total can be negative.
+- Bill totals subtract card income, in every place that uses `summarizeCardPressure`. A bill's total can be negative; closed with nothing paid, it counts as nothing due. The dashboard also subtracts card refunds from the month's expenses instead of adding them to income.
+- Nothing is removed while Pluggy is still refreshing the bank (item status other than `UPDATED`).
 - Every action refuses a household other than `PLUGGY_HOUSEHOLD_ID`.
 
 **Verify:** `pnpm test && pnpm typecheck && pnpm lint` pass. Integration tests cover a full sync, the same sync again with no changes, a failed page and every conflict action.

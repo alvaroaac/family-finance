@@ -2,8 +2,6 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   findInstallmentPurchasesFiltered,
-  findCategoriesByHousehold,
-  listActiveCategorizationMemory,
   findTransactionsFiltered,
   getCardPressure,
   getCardPressureForCard,
@@ -219,6 +217,7 @@ function seedPlan(numbers: number[]) {
   return id;
 }
 beforeEach(() => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
   vi.useFakeTimers().setSystemTime(new Date("2030-07-12T10:00:00Z"));
   vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://example.invalid");
   vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "fake");
@@ -468,6 +467,19 @@ it("allows an updating item and saves uncategorized on a suggestion failure", as
     value: { created: 1 },
   });
   expect(table("transactions")[0]).toMatchObject({ category_id: null });
+});
+it("removes nothing while the bank is still refreshing", async () => {
+  f.api.rows = [tx("kept")];
+  await run(connection);
+  f.api.rows = [];
+  f.api.item.status = "UPDATING";
+  expect(await preview(connection)).toMatchObject({ value: { removed: 0 } });
+  expect(await run(connection)).toMatchObject({ value: { removed: 0 } });
+  expect(table("transactions")).toHaveLength(1);
+  expect(records()).toMatchObject([{ missing_since: null }]);
+  f.api.item.status = "UPDATED";
+  expect(await run(connection)).toMatchObject({ value: { removed: 1 } });
+  expect(table("transactions")).toHaveLength(0);
 });
 it("refuses a busy connection without a fetch or releasing another run", async () => {
   Object.assign(table("pluggy_connections")[0]!, {
@@ -990,25 +1002,6 @@ it("preserves a held group when one parcel disappears, then dismisses the whole 
     await resolve(connection, [{ key: held!.key, action: "delete" }]),
   ).toMatchObject({ ok: true, value: { resolved: 1 } });
   expect(records().map((r) => r.state)).toEqual(["dismissed", "dismissed"]);
-});
-
-it("pages through category and memory ties beyond the first thousand items", async () => {
-  const rows = Array.from({ length: 2001 }, (_, i) => ({
-    id: String(3000 - i),
-    household_id: home,
-    name: "Local",
-    pattern: "Local",
-    is_active: true,
-  }));
-  table("categories").splice(0, 1, ...rows);
-  table("categorization_memory").push(...rows);
-  for (const result of [
-    await findCategoriesByHousehold(client, home),
-    await listActiveCategorizationMemory(client, home),
-  ]) {
-    expect(result).toHaveLength(2001);
-    expect(result.at(-1)?.id).toBe("3000");
-  }
 });
 
 it("rejects malformed input for every action before the lock or bank request", async () => {

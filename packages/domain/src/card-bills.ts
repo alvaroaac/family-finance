@@ -73,7 +73,7 @@ function cardBillStatus(
 ): CardBillStatus {
   if (closed) {
     if (paidCents === 0) {
-      return totalCents === 0 ? "nothing_due" : "closed_unpaid";
+      return totalCents <= 0 ? "nothing_due" : "closed_unpaid";
     }
     return paidCents < totalCents ? "closed_partial" : "paid";
   }

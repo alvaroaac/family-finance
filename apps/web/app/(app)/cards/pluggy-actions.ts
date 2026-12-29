@@ -97,6 +97,12 @@ async function execute<T>(
     }
     return { ok: true, value };
   } catch (error) {
+    // Name only: other messages could carry bank or household data.
+    console.error(
+      "[web] pluggy action failed:",
+      error instanceof PluggySyncError ? error.code : (error as Error)?.name,
+      fallback,
+    );
     return {
       ok: false,
       message: error instanceof PluggySyncError ? error.message : fallback,
