@@ -75,6 +75,8 @@ function installmentFor(
   description: string,
   occurrences: Map<string, number>,
 ): BankEntry["installment"] {
+  // A refund stays a single credit, even when it names the refunded parcel.
+  if (tx.type === "CREDIT") return null;
   const metadata = tx.creditCardMetadata;
   const number = metadata?.installmentNumber;
   const count = metadata?.totalInstallments;

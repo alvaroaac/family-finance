@@ -256,6 +256,7 @@ Client:
 Transformation:
 
 - `DEBIT` on a card is an expense and `CREDIT` is income. The amount is the absolute value.
+- A credit is never an installment, even when Pluggy sends installment data for it. The refund of a parcel is saved as a single credit.
 - A foreign purchase uses `amountInAccountCurrency`. If that is missing, the row counts as `invalid`.
 - A `CREDIT` described exactly as "Pagamento recebido", ignoring case, counts in `skipped.payments`.
 - `billMonth` is the due month minus one. The due date comes from the bill named by `billId`, otherwise from `billForecastDate`. December to January crosses the year correctly.

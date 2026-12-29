@@ -65,6 +65,23 @@ describe("transformCardTransactions", () => {
     );
   });
 
+  it("keeps the refund of a parcel as a single credit outside the plan", () => {
+    const creditCardMetadata = {
+      billForecastDate: forecast,
+      installmentNumber: 1,
+      totalInstallments: 3,
+      purchaseDate,
+    };
+    const purchase = row("b", { creditCardMetadata });
+    const refund = row("a", { type: "CREDIT", creditCardMetadata });
+    const alone = transform([purchase]).entries[0]!;
+    expect(transform([refund, purchase]).entries).toEqual([
+      expect.objectContaining({ kind: "income", installment: null }),
+      alone,
+    ]);
+    expect(alone.installment).not.toBeNull();
+  });
+
   it("requires the account amount for foreign purchases and rejects unusable amounts", () => {
     const { entries, skipped } = transform([
       row("converted", {
