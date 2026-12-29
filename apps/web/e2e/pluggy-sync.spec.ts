@@ -14,6 +14,10 @@ import {
   type Page,
 } from "@playwright/test";
 
+import {
+  nubankOfxFixture,
+  ofxTransaction,
+} from "../../../packages/importers/src/__fixtures__/nubank-ofx";
 import { storageStateFor } from "../../../e2e/lib/session";
 import { startFakePluggy, type FakeBank } from "./fake-pluggy";
 import { localMemberClient, localSupabaseConfig } from "./local-db";
@@ -208,7 +212,7 @@ async function shot(target: Page, name: string) {
 }
 
 function result(target: Page): Locator {
-  return target.locator(".ff-pluggy__result");
+  return target.locator(".ff-pluggy__result:not(details *)");
 }
 
 async function sync(expected: string) {
@@ -539,6 +543,64 @@ test("deleting a synced purchase removes every parcel for good", async () => {
 
   await sync("Tudo em dia.");
   expect(await described("installment_groups", "Loja Pluggy")).toHaveLength(0);
+});
+
+test("checks the closed bill against the bank's OFX file", async () => {
+  const line = (id: string, memo: string, amount: string) =>
+    ofxTransaction({
+      FITID: id,
+      MEMO: memo,
+      TRNAMT: amount,
+      DTPOSTED: `${daysAgo(2).replaceAll("-", "")}000000[-3:BRT]`,
+    });
+  const file = {
+    name: "fatura.ofx",
+    mimeType: "application/x-ofx",
+    buffer: Buffer.from(
+      nubankOfxFixture(
+        [
+          line("ofx-1", "Farmácia Pluggy", "-45.90"),
+          line("ofx-2", "Notebook Pluggy - Parcela 1/3", "-100.00"),
+          line("ofx-3", "Mercado Pluggy A", "-50.05"),
+          line("ofx-4", "Compra só no banco", "-999.00"),
+        ].join("\n"),
+      ),
+      "latin1", // the file declares Windows-1252
+    ),
+  };
+  await page.goto(billsUrl);
+  await page.getByText("Conferir fatura com OFX").click();
+  await page.getByLabel("Fatura", { exact: true }).fill(month);
+  await page.getByLabel("Arquivo OFX").setInputFiles(file);
+  const check = page.getByRole("button", { name: "Conferir", exact: true });
+  await check.click();
+  await expect(
+    page.getByText("Só dá para conferir uma fatura fechada."),
+  ).toBeVisible();
+
+  const bill = page.locator(".ff-fatura").filter({
+    hasText: `Fatura ${monthLabel(month)}`,
+  });
+  await bill.getByRole("button", { name: "Fechar fatura" }).click();
+  await bill.getByRole("button", { name: "Confirmar fechamento" }).click();
+  await expect(page.getByText("Fatura fechada.")).toBeVisible();
+
+  await check.click();
+  const report = page.locator("details .ff-pluggy__result");
+  await expect(report).toContainText("2 lançamentos conferidos.");
+  const list = (title: string) =>
+    report.locator(`h3:text-is("${title}") + ul > li`);
+  await expect(list("Só no banco")).toHaveCount(1);
+  await expect(list("Só no banco")).toContainText("Compra só no banco");
+  await expect(list("Valor diferente")).toContainText(/Banco: R\$\s50,05/);
+  await expect(list("Valor diferente")).toContainText(/No app: R\$\s50,00/);
+  await expect(list("Só no app").first()).toBeVisible();
+  await shot(page, "06-ofx-check");
+
+  expect(await record("farmacia")).toMatchObject({ verified_by: "ofx" });
+  // Not in the file, and confirmed by the member: both stay as they were.
+  expect(await record("livro")).toMatchObject({ verified_at: null });
+  expect(await record("padaria")).toMatchObject({ verified_by: "user" });
 });
 
 test("a second household sees no rows and no panel", async ({ browser }) => {

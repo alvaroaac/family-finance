@@ -357,6 +357,8 @@ describe("connect form", () => {
     });
     await renderPanel([], CARDS);
     const item = host.querySelector<HTMLInputElement>('[name="itemId"]')!;
+    // A GET before hydration would put the ID in the URL.
+    expect(item.form!.method).toBe("post");
     item.value = "fake-item";
     host.querySelector<HTMLSelectElement>('[name="creditCardId"]')!.value =
       "card-2";

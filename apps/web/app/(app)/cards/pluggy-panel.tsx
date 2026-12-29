@@ -98,7 +98,8 @@ function ConnectForm({
 
   return (
     <Card>
-      <form onSubmit={onSubmit}>
+      {/* Sent before the page is interactive, a GET would put the ID in the URL. */}
+      <form method="post" onSubmit={onSubmit}>
         <div className="ff-form-grid">
           <Field label="ID da conexão Pluggy">
             <Input
