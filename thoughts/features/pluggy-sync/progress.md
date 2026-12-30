@@ -38,10 +38,17 @@ Three real OFX files end on the first day of the month after the bill's month.
 - A full sync against the real Pluggy API. The fake answers the shapes the
   client expects, so a wrong expectation would pass.
 - The OFX check with a real Nubank file.
-- A real database on the VPS, and the migration applied over existing data.
 - The preview's "removidos" count after activation is checked from a `/cards`
   tab opened before activation: the app has no preview button once sync is on.
 
 ## Remaining
 
 Task 9 (going live), one approval at a time.
+
+- Done 2026-12-30: production backup
+  (`/var/backups/family-finance/pre-pluggy-20261230T232020Z.dump` on the VPS),
+  then `202612230000_pluggy_sync.sql` applied through `deploy/migrate.sh`.
+  Existing transactions and installments were identical before and after.
+- Until PR 51 is merged, do not rsync `supabase/migrations/` from `main` to the
+  VPS: `--delete` would remove the applied file and `migrate.sh` would refuse
+  to run.
