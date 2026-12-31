@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createPluggyClient } from "./client";
-import { openBillMonth, transformCardTransactions } from "./transform";
+import { transformCardTransactions } from "./transform";
 
 const credentials = { clientId: "test-id", clientSecret: "test-secret" };
 const auth = { apiKey: "test-api-key" };
@@ -305,6 +305,21 @@ describe("createPluggyClient", () => {
     );
   });
 
+  it("accepts a bill forecast with only year and month", async () => {
+    const forecast = {
+      ...transaction,
+      creditCardMetadata: { billForecastDate: "2031-01" },
+    };
+    mockRequests(
+      Response.json(auth),
+      Response.json({ results: [forecast], next: null }),
+    );
+    const client = await createPluggyClient(config);
+    expect(await client.transactions("card", dateFrom)).toMatchObject([
+      forecast,
+    ]);
+  });
+
   it("keeps each malformed transaction visible to the transformation without losing valid rows", async () => {
     const bad = [
       null,
@@ -314,7 +329,10 @@ describe("createPluggyClient", () => {
       { ...transaction, date: "2030-02-30T12:00:00Z" },
       { ...transaction, type: "UNKNOWN" },
       { ...transaction, status: "UNKNOWN" },
-      { ...transaction, creditCardMetadata: { billForecastDate: "broken" } },
+      ...["broken", "2027-00", "2027-13"].map((billForecastDate) => ({
+        ...transaction,
+        creditCardMetadata: { billForecastDate },
+      })),
     ];
     mockRequests(
       Response.json(auth),
@@ -323,7 +341,6 @@ describe("createPluggyClient", () => {
     const client = await createPluggyClient(config);
     const transactions = await client.transactions("card", dateFrom);
     expect(transactions).toHaveLength(bad.length + 1);
-    expect(openBillMonth(transactions)).toBe("2030-12");
     const result = transformCardTransactions({
       transactions,
       bills: [],

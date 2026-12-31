@@ -237,6 +237,7 @@ type Purchase = {
   held: BankEntry[];
   siblings: StoredRecord[];
   blocked: boolean;
+  deferred: boolean;
 };
 
 function byNumber(a: BankEntry, b: BankEntry): number {
@@ -275,6 +276,7 @@ function groupPurchases(
   current: Map<StoredRecord, BankEntry>,
   fresh: BankEntry[],
   ambiguous: Set<BankEntry>,
+  deferred: Set<BankEntry>,
 ): Purchase[] {
   const plans = new Map<string, Purchase>();
   const singles: Purchase[] = [];
@@ -286,6 +288,7 @@ function groupPurchases(
       held: [],
       siblings: [],
       blocked: false,
+      deferred: false,
     };
     if (key === null) singles.push(item);
     else plans.set(key, item);
@@ -309,6 +312,7 @@ function groupPurchases(
     const group = purchase(key);
     group.entries.push(withPlanKey(entry, key));
     group.blocked ||= occupied || ambiguous.has(entry);
+    group.deferred ||= deferred.has(entry);
   }
   const ordered: Purchase[] = [];
   for (const key of [...plans.keys()].sort()) {
@@ -428,7 +432,7 @@ function reconcilePurchases(
     return { group, options };
   });
   return choices.flatMap(({ group, options }) =>
-    decidePurchase(group, options, claims, appPlans),
+    group.deferred ? [] : decidePurchase(group, options, claims, appPlans),
   );
 }
 
@@ -437,7 +441,7 @@ export function reconcile(input: {
   // Every ID the bank returned, including rows the transform skipped.
   present: Set<string>;
   // Only a settled item with a fully readable list proves that a purchase left
-  // the bank. During a refresh, the list may be temporarily short.
+  // the bank or changed its ID. During a refresh, the list may be temporarily short.
   complete: boolean;
   records: StoredRecord[];
   appEntries: AppEntry[];
@@ -477,6 +481,10 @@ export function reconcile(input: {
     a.pluggyTransactionId.localeCompare(b.pluggyTransactionId),
   );
   const { pairs, ambiguous } = replacements(vanished, fresh);
+  // In a short list, the old ID may still be at the bank and the new one may be
+  // a separate purchase. Leave the whole purchase for the next complete list.
+  const deferred = new Set(complete ? [] : [...pairs.values(), ...ambiguous]);
+  if (!complete) pairs.clear();
   for (const [record, entry] of pairs) {
     current.set(record, entry);
     unseen.delete(entry.pluggyTransactionId);
@@ -489,7 +497,13 @@ export function reconcile(input: {
   const remaining = fresh.filter((entry) =>
     unseen.has(entry.pluggyTransactionId),
   );
-  const groups = groupPurchases(records, current, remaining, ambiguous);
+  const groups = groupPurchases(
+    records,
+    current,
+    remaining,
+    ambiguous,
+    deferred,
+  );
   operations.push(...reconcilePurchases(groups, appEntries, appPlans));
   if (!complete) return operations;
   for (const record of vanished) {

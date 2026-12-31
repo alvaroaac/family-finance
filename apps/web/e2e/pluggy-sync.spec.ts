@@ -2,6 +2,7 @@
  * Pluggy card sync against the local database and a fake Pluggy, through the
  * UI. One story in order: each test starts from the state the previous one left.
  */
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -22,7 +23,11 @@ import { storageStateFor } from "../../../e2e/lib/session";
 import { startFakePluggy, type FakeBank } from "./fake-pluggy";
 import { localMemberClient, localSupabaseConfig } from "./local-db";
 import { addMonths, E2E_PASSWORD, monthLabel, todaySp } from "./local-env";
-import { PLUGGY_FIXTURE_PATH, PLUGGY_ITEM_ID } from "./pluggy-env";
+import {
+  PLUGGY_CARD_ACCOUNT_ID,
+  PLUGGY_FIXTURE_PATH,
+  PLUGGY_ITEM_ID,
+} from "./pluggy-env";
 import type { PluggyFixture } from "./pluggy-fixtures";
 
 const SCREENSHOTS =
@@ -254,12 +259,40 @@ function transactionRow(description: string): Locator {
     .filter({ hasText: description, visible: true });
 }
 
+/**
+ * A retry runs `beforeAll` again, on top of what the failed run saved. No API
+ * role may delete Pluggy rows, so this goes straight to the local database.
+ */
+function clearSyncHousehold() {
+  const container = `supabase_db_${process.env.E2E_STACK_ID ?? "ff-e2e-local"}`;
+  // Deleting the connection cascades to its accounts and records.
+  const sql = [
+    "pluggy_connections",
+    "installments",
+    "installment_groups",
+    "transactions",
+    "card_bill_closures",
+  ]
+    .map((table) => `delete from ${table} where household_id = :'household';`)
+    .join("\n");
+  execFileSync(
+    "docker",
+    [
+      ...["exec", "-i", container, "psql", "-X", "-1", "-U", "postgres"],
+      ...["-v", "ON_ERROR_STOP=1"],
+      ...["-v", `household=${fixture.sync.householdId}`],
+    ],
+    { input: sql },
+  );
+}
+
 test.beforeAll(async ({ browser }, testInfo) => {
   fixture = JSON.parse(readFileSync(PLUGGY_FIXTURE_PATH, "utf8"));
   const { url, anonKey } = localSupabaseConfig();
   process.env.NEXT_PUBLIC_SUPABASE_URL = url;
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = anonKey;
   fake = await startFakePluggy(bank);
+  clearSyncHousehold();
   member = await localMemberClient(fixture.sync.email, E2E_PASSWORD);
   const { error } = await member.from("transactions").insert(
     TYPED.map(([description, cents]) => ({
@@ -273,6 +306,15 @@ test.beforeAll(async ({ browser }, testInfo) => {
     })),
   );
   if (error) throw error;
+  const connected = await member.rpc("pluggy_connect", {
+    target_household_id: fixture.sync.householdId,
+    target_item_id: PLUGGY_ITEM_ID,
+    target_bank_name: "Banco E2E",
+    target_pluggy_account_id: PLUGGY_CARD_ACCOUNT_ID,
+    target_credit_card_id: fixture.sync.cardId,
+    target_start_bill_month: month,
+  });
+  if (connected.error) throw connected.error;
   context = await signedInContext(
     browser,
     fixture.sync.email,
@@ -286,16 +328,10 @@ test.afterAll(async () => {
   fake?.close();
 });
 
-test("connects and previews without saving anything", async () => {
+test("previews without saving anything", async () => {
   const before = await appRows();
 
   await page.goto("/cards");
-  // Submitted before hydration, the form would be a plain GET.
-  await page.waitForLoadState("networkidle");
-  await page
-    .getByRole("textbox", { name: "ID da conexão Pluggy" })
-    .fill(PLUGGY_ITEM_ID);
-  await page.getByRole("button", { name: "Conectar" }).click();
   await expect(page.getByRole("button", { name: "Ver prévia" })).toBeVisible();
 
   stale = await context.newPage();
@@ -325,7 +361,6 @@ test("connects and previews without saving anything", async () => {
   expect(fake.requests).toEqual(
     expect.arrayContaining([
       "POST /auth",
-      expect.stringMatching(/^GET \/accounts\?.*page=2/),
       expect.stringMatching(/^GET \/bills\?.*page=2/),
       expect.stringMatching(/^GET \/v2\/transactions\?.*after=4/),
     ]),
@@ -386,6 +421,36 @@ test("syncing again changes nothing", async () => {
   expect(await counts()).toEqual(before);
 });
 
+test("the conflicts dialog works by keyboard, and Escape saves nothing", async () => {
+  await page.goto(billsUrl);
+  const before = await appRows();
+  const open = page.getByRole("button", { name: "4 conflitos para resolver" });
+  const dialog = page.getByRole("dialog");
+  const row = dialog
+    .locator("li.ff-conflict")
+    .filter({ hasText: "Mercado Pluggy A" });
+
+  await open.focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeVisible();
+  // Tab reaches the row's checkbox from wherever the dialog put the focus.
+  const checkbox = row.getByRole("checkbox");
+  for (let i = 0; i < 20; i++) {
+    if (await checkbox.evaluate((node) => node === document.activeElement))
+      break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(checkbox).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(checkbox).toBeChecked();
+  await expect(dialog.getByRole("button", { name: "Vincular" })).toBeEnabled();
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(open).toBeVisible();
+  expect(await appRows()).toEqual(before);
+});
+
 test("resolves a conflict with each action and none comes back", async () => {
   await page.goto(billsUrl);
   await page.getByRole("button", { name: "4 conflitos para resolver" }).click();
@@ -400,7 +465,10 @@ test("resolves a conflict with each action and none comes back", async () => {
     await expect(row).toHaveCount(0);
   }
 
+  // The first on a phone, where the dialog fills the width.
+  await page.setViewportSize({ width: 375, height: 812 });
   await resolve("Mercado Pluggy A", "Vincular");
+  await page.setViewportSize(DESKTOP);
   await resolve("Posto Pluggy B", "Manter os dois");
   await resolve("Livraria Pluggy C", "Excluir do sync");
   await expect(

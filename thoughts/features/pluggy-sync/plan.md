@@ -428,7 +428,6 @@ type SyncInfo = {
   recordIds: string[]; createdBySync: boolean;
 };
 
-connectPluggyAction(prev, formData): Promise<ActionState>           // itemId, creditCardId
 previewPluggySyncAction(connectionId): Promise<Result<SyncPreview>>
 runPluggySyncAction(connectionId): Promise<Result<SyncSummary>>
 resolvePluggyConflictsAction(connectionId, decisions: { key: string;
@@ -441,11 +440,9 @@ Transaction and installment purchase list items gain `sync: SyncInfo | null`. `C
 
 **Behavior:**
 
-Connecting:
+Connecting (changed 2026-12-30: no form; the connection is saved by hand in the database):
 
-- The item must have exactly one credit account. Otherwise nothing is saved and the user sees: "Essa conexão precisa ter exatamente um cartão de crédito."
 - `start_bill_month` is the open bill's month at that moment. Without a pending row, it is the card's current month.
-- An invalid item ID shows "Conexão não encontrada na Pluggy. Confira o ID."
 
 Syncing:
 
@@ -490,7 +487,7 @@ Reading:
 
 Panel on `/cards`, one per connection:
 
-- Not connected: a form with "ID da conexão Pluggy", a card selector and **Conectar**.
+- Not connected: no panel (changed 2026-12-30; it was a connect form).
 - Connected but not activated: **Ver prévia**. The preview shows the counts and, for each bill, "Banco" and "No app". **Ativar sincronização** appears only after a preview.
 - Active: **Sincronizar**, "Última sincronização: …" and "Dados do banco de: …".
 - After a sync: "3 criados · 2 vinculados · 1 atualizado". Zero counts are left out. With no change: "Tudo em dia."
@@ -557,7 +554,7 @@ Entry labels, in the transactions list and in "Compras no cartão":
 
 **Behavior:**
 
-- Connect, preview, check that nothing was saved, activate, and see created entries and future parcels in their months.
+- With a connection already saved, preview, check that nothing was saved, activate, and see created entries and future parcels in their months.
 - Sync again and see "Tudo em dia."
 - Resolve one conflict with each action, sync again, and see that none comes back.
 - Delete a synced entry, sync again, and see that it stays deleted.
@@ -578,7 +575,7 @@ No model starts any of these steps without your word.
 2. You ask for the PR. The final reviews are finished before then.
 3. Before the merge, the migration is applied on the VPS with `deploy/migrate.sh`, following the existing runbook. A database backup comes first. It must come before the merge because the new web code reads the new tables, while the current code works with or without them.
 4. You merge, add the three variables in Vercel and redeploy.
-5. You connect the card and open the preview. We compare its bill totals with the Nubank app.
+5. The connection is saved in the database and you open the preview. We compare its bill totals with the Nubank app.
 6. You press **Ativar sincronização**, which makes the first real write.
 7. When the open bill closes, run the OFX check on it.
 

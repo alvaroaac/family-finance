@@ -980,7 +980,6 @@ function executePluggy(store: FakeSupabaseStore, name: string, args: Row) {
     .find((m) => m.household_id === home && m.is_active);
   check(member?.user_id);
   const now = new Date().toISOString();
-  if (name === "pluggy_connect") return pluggyConnect(store, args, member);
   if (name === "pluggy_verify_records")
     return pluggyVerify(records, args, home, now);
   if (name === "pluggy_delete_plan") return pluggyDeletePlan(store, args, home);
@@ -1026,62 +1025,6 @@ function executePluggy(store: FakeSupabaseStore, name: string, args: Row) {
       consent_expires_at: payload.consentExpiresAt,
     });
   return counts;
-}
-
-function pluggyConnect(store: FakeSupabaseStore, args: Row, member: Row) {
-  const home = member.household_id;
-  const connections = store.table("pluggy_connections");
-  const accounts = store.table("pluggy_accounts");
-  const existing = connections.find((c) => c.item_id === args.target_item_id);
-  const mapped = accounts.find(
-    (a) =>
-      a.credit_card_id === args.target_credit_card_id ||
-      a.pluggy_account_id === args.target_pluggy_account_id,
-  );
-  if (existing) {
-    check(
-      existing.household_id === home &&
-        mapped?.connection_id === existing.id &&
-        mapped?.credit_card_id === args.target_credit_card_id &&
-        mapped?.pluggy_account_id === args.target_pluggy_account_id,
-    );
-    return existing.id;
-  }
-  check(
-    !mapped &&
-      store
-        .table("credit_cards")
-        .some(
-          (c) => c.id === args.target_credit_card_id && c.household_id === home,
-        ),
-  );
-  const id = randomUUID();
-  connections.push(
-    store.materialize({
-      id,
-      household_id: home,
-      owner_user_id: member.user_id,
-      item_id: args.target_item_id,
-      bank_name: args.target_bank_name,
-      activated_at: null,
-      last_synced_at: null,
-      last_error: null,
-      sync_run_id: null,
-      sync_started_at: null,
-      bank_updated_at: null,
-      consent_expires_at: null,
-    }),
-  );
-  accounts.push({
-    id: randomUUID(),
-    household_id: home,
-    connection_id: id,
-    credit_card_id: args.target_credit_card_id,
-    account_id: null,
-    pluggy_account_id: args.target_pluggy_account_id,
-    start_bill_month: args.target_start_bill_month,
-  });
-  return id;
 }
 
 function pluggyVerify(records: Row[], args: Row, home: unknown, now: string) {

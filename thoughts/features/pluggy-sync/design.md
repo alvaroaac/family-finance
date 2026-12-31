@@ -7,7 +7,9 @@ Status: approved on 2026-12-23 (review `rv_rrxap5bf`), updated with the review a
 
 A **Sincronizar** button brings bank data into family-finance. Entries are saved without an approval step, except possible duplicates, and labelled **Sincronizado · não verificado** until something confirms them. Future installments are included, so committed spending shows up in the monthly plan.
 
-Out of scope: other households, Mercado Pago (not connected or tested yet), and replacing manual entry or the importer.
+Out of scope: other households and replacing manual entry or the importer.
+
+Changed on 2026-12-30: Mercado Pago is now in scope, once its data has been checked. Checking accounts and investments come next, with a design of their own.
 
 ## What the test showed
 

@@ -33,6 +33,43 @@ docker exec -i "$name" psql -X -v ON_ERROR_STOP=1 -1 -U postgres -f - \
 docker exec -i "$name" psql -X -v ON_ERROR_STOP=1 -U postgres -f - \
   < packages/db/test/pluggy-sync-functional.sql >/dev/null
 
+# Two syncs started at once: the first holds its transaction open, so the second
+# waits on the row and must then come back without a run. The functional file
+# rolls back, so this part saves its own rows (the container is thrown away).
+docker exec -i "$name" psql -X -v ON_ERROR_STOP=1 -U postgres >/dev/null <<'SQL'
+create or replace function auth.uid() returns uuid language sql stable
+as $$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
+insert into auth.users(id,email) values
+  ('10000000-0000-0000-0000-000000000009','race@example.test');
+insert into households(id,name) values
+  ('20000000-0000-0000-0000-000000000009','Race');
+insert into household_members(household_id,user_id,display_name) values
+  ('20000000-0000-0000-0000-000000000009','10000000-0000-0000-0000-000000000009','Race');
+insert into credit_cards(id,household_id,name) values
+  ('30000000-0000-0000-0000-000000000009','20000000-0000-0000-0000-000000000009','Race');
+set request.jwt.claim.sub = '10000000-0000-0000-0000-000000000009';
+select pluggy_connect('20000000-0000-0000-0000-000000000009','race-item','Race',
+  'race-account','30000000-0000-0000-0000-000000000009','2091-03');
+SQL
+begin_sync() {
+  docker exec "$name" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres \
+    -c "set request.jwt.claim.sub = '10000000-0000-0000-0000-000000000009'" \
+    -c "begin" \
+    -c "select 'run=' || coalesce(pluggy_begin_sync(id)::text, 'none') from pluggy_connections where item_id = 'race-item'" \
+    -c "select pg_sleep($1)" -c "commit"
+}
+first="$(mktemp)"
+begin_sync 3 >"$first" &
+first_pid=$!
+sleep 1
+second="$(begin_sync 0)"
+wait "$first_pid"
+if ! grep -Eq '^run=[0-9a-f-]{36}$' "$first" || ! grep -qx 'run=none' <<<"$second"; then
+  echo "concurrent pluggy_begin_sync: first=$(tr '\n' ' ' <"$first") second=$second" >&2
+  exit 1
+fi
+rm -f "$first"
+
 # Reapply without Supabase role names and check that PUBLIC still loses access.
 docker exec -i "$name" psql -X -v ON_ERROR_STOP=1 -U postgres \
   -c 'begin;

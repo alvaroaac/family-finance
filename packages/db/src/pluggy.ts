@@ -3,7 +3,7 @@ import type { Database, PluggyRecordRow } from "./types.js";
 
 type Functions = Database["public"]["Functions"];
 
-export async function getPluggyCard(
+async function getPluggyCard(
   client: AppSupabaseClient,
   householdId: string,
   cardId: string,
@@ -156,16 +156,6 @@ export function getPluggyImportClaims(
       .order("id")
       .range(from, to),
   );
-}
-
-export async function connectPluggy(
-  client: AppSupabaseClient,
-  args: Functions["pluggy_connect"]["Args"],
-) {
-  const { data, error } = await client.rpc("pluggy_connect", args);
-  if (error || !data)
-    throw new Error("Pluggy connection failed", { cause: error?.code });
-  return data;
 }
 
 export async function beginPluggySync(

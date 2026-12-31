@@ -1,11 +1,27 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AppSupabaseClient } from "@family-finance/db";
-import { suggestCategories } from "../import-categorization";
+import {
+  loadCategorization,
+  suggestCategories,
+} from "../import-categorization";
 import { categorizeCreations, syncWindowStart } from "./sync";
 import type { Operation } from "./reconcile";
 import type { BankEntry } from "./transform";
 
-vi.mock("../import-categorization", () => ({ suggestCategories: vi.fn() }));
+vi.mock("../import-categorization", () => ({
+  loadCategorization: vi.fn(),
+  suggestCategories: vi.fn(),
+}));
+const categorization = {
+  categories: [],
+  subcategories: [],
+  catalog: { householdId: "home", categories: [], subcategories: [] },
+  memoryEntries: [],
+  sourceMappings: [],
+};
+beforeEach(() => {
+  vi.mocked(loadCategorization).mockResolvedValue(categorization);
+});
 afterEach(() => {
   vi.useRealTimers();
   vi.resetAllMocks();
@@ -92,13 +108,22 @@ it("categorizes only new expenses in serial batches of 50 distinct descriptions 
     return new Map(rows.map((row) => [row.key, choice]));
   });
   await categorizeCreations(context, "run", operations);
+  expect(loadCategorization).toHaveBeenCalledTimes(1);
+  expect(loadCategorization).toHaveBeenCalledWith(
+    context.client,
+    "home",
+    undefined,
+    "expense",
+  );
   expect(suggestCategories).toHaveBeenCalledTimes(2);
   const batches = vi
     .mocked(suggestCategories)
     .mock.calls.map(([batch]) => batch);
   for (const batch of batches)
     expect(batch).toMatchObject({
-      ...context,
+      categorization,
+      householdId: "home",
+      actorUserId: "actor",
       budgetKey: "run",
       deadlineMs: start + 60000,
     });
@@ -132,4 +157,17 @@ it("keeps failed batches uncategorized and still uses merchant memory after the 
     ...Array.from({ length: 100 }, () => null),
     "known",
   ]);
+});
+
+it("leaves purchases uncategorized when the catalogue cannot be loaded", async () => {
+  vi.mocked(loadCategorization).mockRejectedValue(new Error());
+  const row = purchase(1);
+  await categorizeCreations(context, "run", [row]);
+  expect(row.category.categoryId).toBeNull();
+  expect(suggestCategories).not.toHaveBeenCalled();
+});
+
+it("loads no catalogue when there is nothing to categorize", async () => {
+  await categorizeCreations(context, "run", []);
+  expect(loadCategorization).not.toHaveBeenCalled();
 });

@@ -10,7 +10,6 @@ import type { AppSupabaseClient, SyncInfo } from "@family-finance/db";
 import {
   checkClosedBillAction,
   confirmSyncedEntryAction,
-  connectPluggyAction,
   deleteSyncedPlanAction,
   previewPluggySyncAction,
   resolvePluggyConflictsAction,
@@ -41,7 +40,6 @@ vi.mock("../lib/supabase", () => ({
 }));
 vi.mock("../app/(app)/cards/pluggy-actions", () => ({
   checkClosedBillAction: vi.fn(),
-  connectPluggyAction: vi.fn(),
   previewPluggySyncAction: vi.fn(),
   runPluggySyncAction: vi.fn(),
   resolvePluggyConflictsAction: vi.fn(),
@@ -171,10 +169,8 @@ async function render(node: ReactNode) {
   await act(async () => root.render(<ToastProvider>{node}</ToastProvider>));
 }
 
-const renderPanel = (
-  connections: PluggyConnectionView[],
-  freeCards: { id: string; name: string }[] = [],
-) => render(<PluggyPanel view={{ connections, freeCards }} />);
+const renderPanel = (connections: PluggyConnectionView[]) =>
+  render(<PluggyPanel view={{ connections }} />);
 
 const findButton = (label: string) =>
   [...host.querySelectorAll("button")].find((b) => b.textContent === label);
@@ -255,7 +251,7 @@ describe("loadPluggyView", () => {
   const load = (connection?: Record<string, unknown>) =>
     loadPluggyView(fakeClient(tables(connection)), HOUSEHOLD, CARDS, NOW);
 
-  it("describes each connection and the cards still free, without calling Pluggy", async () => {
+  it("describes each connection without calling Pluggy", async () => {
     stubEnv();
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
@@ -273,10 +269,16 @@ describe("loadPluggyView", () => {
           conflicts: [],
         },
       ],
-      freeCards: [{ id: "card-2", name: "Azulzinho" }],
     });
     expect(JSON.stringify(view)).not.toContain("private");
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("is absent when no card is connected", async () => {
+    stubEnv();
+    const data = { ...tables(), pluggy_connections: [], pluggy_accounts: [] };
+    const view = await loadPluggyView(fakeClient(data), HOUSEHOLD, CARDS, NOW);
+    expect(view).toBeNull();
   });
 
   it.each([
@@ -345,38 +347,6 @@ describe("cards page", () => {
     stubEnv();
     const html = await page();
     expect(html).toContain("Banco Inventado");
-    expect(html).toContain("ID da conexão Pluggy");
-  });
-});
-
-describe("connect form", () => {
-  it("sends the item and the chosen card, and keeps the ID after an error", async () => {
-    vi.mocked(connectPluggyAction).mockResolvedValue({
-      status: "error",
-      message: "Conexão não encontrada na Pluggy. Confira o ID.",
-    });
-    await renderPanel([], CARDS);
-    const item = host.querySelector<HTMLInputElement>('[name="itemId"]')!;
-    // A GET before hydration would put the ID in the URL.
-    expect(item.form!.method).toBe("post");
-    item.value = "fake-item";
-    host.querySelector<HTMLSelectElement>('[name="creditCardId"]')!.value =
-      "card-2";
-    await click("Conectar");
-    const data = vi.mocked(connectPluggyAction).mock.calls[0]![1];
-    expect(Object.fromEntries(data)).toEqual({
-      itemId: "fake-item",
-      creditCardId: "card-2",
-    });
-    expect(host.querySelector('[role="alert"]')?.textContent).toBe(
-      "Conexão não encontrada na Pluggy. Confira o ID.",
-    );
-    expect(item.value).toBe("fake-item");
-  });
-
-  it("is absent when every card is connected", async () => {
-    await renderPanel([active]);
-    expect(findButton("Conectar")).toBeUndefined();
   });
 });
 

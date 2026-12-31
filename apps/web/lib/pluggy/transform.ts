@@ -46,19 +46,6 @@ function closingMonth(dueDate: string): string {
   return addMonthsYm(dueDate.slice(0, 7), -1);
 }
 
-export function openBillMonth(
-  transactions: PluggyTransaction[],
-): string | null {
-  let earliest: string | null = null;
-  for (const tx of transactions) {
-    if (tx?.status !== "PENDING") continue;
-    const forecast = tx.creditCardMetadata?.billForecastDate;
-    if (forecast && (earliest === null || forecast < earliest))
-      earliest = forecast;
-  }
-  return earliest === null ? null : closingMonth(earliest);
-}
-
 function brlCents(tx: Transaction): number | null {
   if (!Number.isFinite(tx.amount) || tx.amount === 0) return null;
   const value =

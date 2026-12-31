@@ -3,29 +3,22 @@ import "server-only";
 import {
   applyPluggySync,
   beginPluggySync,
-  connectPluggy,
   failPluggySync,
-  findCardBillClosures,
   getCardBillCharges,
-  getPluggyCard,
   getPluggyCardRows,
   getPluggyConnection,
   getPluggyImportClaims,
   getPluggyRecords,
   type AppSupabaseClient,
-  type CreditCardRow,
   type PluggyRecordRow,
 } from "@family-finance/db";
-import {
-  addMonthsYm,
-  currentHouseholdDate,
-  currentHouseholdMonth,
-  firstOpenInvoiceMonth,
-  isCardBillClosed,
-} from "@family-finance/domain";
+import { addMonthsYm, currentHouseholdMonth } from "@family-finance/domain";
 import { sha256Hex } from "@family-finance/importers";
 
-import { suggestCategories } from "../import-categorization";
+import {
+  loadCategorization,
+  suggestCategories,
+} from "../import-categorization";
 import {
   createPluggyClient,
   type PluggyClient,
@@ -42,11 +35,7 @@ import {
   type Operation,
   type StoredRecord,
 } from "./reconcile";
-import {
-  openBillMonth,
-  transformCardTransactions,
-  type BankEntry,
-} from "./transform";
+import { transformCardTransactions, type BankEntry } from "./transform";
 
 export type SyncSummary = {
   created: number;
@@ -91,7 +80,6 @@ type CardRows = Awaited<ReturnType<typeof getPluggyCardRows>>;
 
 const errors = {
   INVALID_ITEM: "Conexão não encontrada na Pluggy. Confira o ID.",
-  CARD_COUNT: "Essa conexão precisa ter exatamente um cartão de crédito.",
   RECONNECT: "Reconecte o banco na Pluggy para continuar sincronizando.",
   BUSY: "Já existe uma sincronização em andamento.",
   OUTDATED: "Os lançamentos mudaram. Revise os conflitos de novo.",
@@ -152,55 +140,6 @@ async function checkItem(bank: PluggyClient, itemId: string) {
   if ([item.status, item.executionStatus].some(needsReconnection))
     throw new PluggySyncError("RECONNECT");
   return item;
-}
-
-async function currentCardMonth(
-  { client, householdId }: Context,
-  card: CreditCardRow,
-) {
-  const todaySp = currentHouseholdDate();
-  const start = todaySp.slice(0, 7);
-  const months = Array.from({ length: 25 }, (_, n) => addMonthsYm(start, n));
-  const closures = await findCardBillClosures(client, householdId, months);
-  return firstOpenInvoiceMonth(start, (month) =>
-    isCardBillClosed({
-      closingDay: card.closing_day,
-      todaySp,
-      month,
-      override:
-        closures.find((c) => c.creditCardId === card.id && c.month === month)
-          ?.state ?? null,
-    }),
-  );
-}
-
-export async function connectCard(
-  context: BankContext,
-  itemId: string,
-  cardId: string,
-) {
-  const { client, householdId, clientId, clientSecret } = context;
-  const card = await getPluggyCard(client, householdId, cardId);
-  const bank = await createPluggyClient({ clientId, clientSecret });
-  const item = await checkItem(bank, itemId);
-  const accounts = (await bank.accounts(itemId)).filter(
-    (a) => a.type === "CREDIT",
-  );
-  if (accounts.length !== 1) throw new PluggySyncError("CARD_COUNT");
-  const account = accounts[0]!;
-  const current = await currentCardMonth(context, card);
-  const transactions = await bank.transactions(
-    account.id,
-    syncWindowStart(current),
-  );
-  await connectPluggy(client, {
-    target_household_id: householdId,
-    target_item_id: itemId,
-    target_bank_name: item.connector?.name ?? card.name,
-    target_pluggy_account_id: account.id,
-    target_credit_card_id: cardId,
-    target_start_bill_month: openBillMonth(transactions) ?? current,
-  });
 }
 
 function storedRecord(r: PluggyRecordRow): StoredRecord {
@@ -377,7 +316,17 @@ export async function categorizeCreations(
   operations: Operation[],
 ) {
   const deadlineMs = Date.now() + 60_000;
-  for (const batch of categoryBatches(operations)) {
+  const batches = [...categoryBatches(operations)];
+  if (!batches.length) return;
+  // The catalogue and suggestion service are both optional for a sync.
+  const categorization = await loadCategorization(
+    client,
+    householdId,
+    undefined,
+    "expense",
+  ).catch(() => null);
+  if (!categorization) return;
+  for (const batch of batches) {
     const rows = batch.map(({ entry }, index) => ({
       key: String(index),
       description: entry.description,
@@ -386,7 +335,7 @@ export async function categorizeCreations(
     }));
     try {
       const choices = await suggestCategories({
-        client,
+        categorization,
         actorUserId,
         householdId,
         budgetKey,
@@ -398,7 +347,7 @@ export async function categorizeCreations(
         if (choice) op.category = choice;
       }
     } catch {
-      // The catalogue and suggestion service are both optional for a sync.
+      // Leave this batch uncategorized.
     }
   }
 }
@@ -686,6 +635,7 @@ async function conflictState(
     source.account.pluggy_account_id,
   );
   const groups = groupHeld(records);
+  if (!groups.size) return { groups, records, appEntries: [], appPlans: [] };
   const entries = [...groups.values()].flat();
   // A conflict may have been left open longer than the normal fetch window.
   let earliest = syncWindowStart(source.account.start_bill_month);

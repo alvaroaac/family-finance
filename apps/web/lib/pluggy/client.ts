@@ -9,6 +9,7 @@ const isoDate = z
   .string()
   .datetime({ local: true, offset: true })
   .or(z.string().date());
+const isoMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 
 const itemSchema = z.object({
   id: nonblank,
@@ -45,7 +46,7 @@ const transactionSchema = z
         totalInstallments: z.number().nullish(),
         purchaseDate: isoDate.nullish(),
         billId: nonblank.nullish(),
-        billForecastDate: isoDate.nullish(),
+        billForecastDate: isoDate.or(isoMonth).nullish(),
       })
       .nullish(),
   })

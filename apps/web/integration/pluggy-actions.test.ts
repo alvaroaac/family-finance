@@ -14,12 +14,14 @@ import {
   type AppSupabaseClient,
 } from "@family-finance/db";
 import { requireAuthorizedUser } from "../lib/auth";
-import { suggestCategories } from "../lib/import-categorization";
+import {
+  loadCategorization,
+  suggestCategories,
+} from "../lib/import-categorization";
 import { listPluggyConflicts } from "../lib/pluggy/sync";
 import type { PluggyTransaction } from "../lib/pluggy/client";
 import {
   checkClosedBillAction as checkBill,
-  connectPluggyAction,
   previewPluggySyncAction as preview,
   runPluggySyncAction as run,
   resolvePluggyConflictsAction as resolve,
@@ -33,7 +35,10 @@ vi.mock("../lib/supabase", () => ({
   createServerSupabaseClient: async () => client,
 }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
-vi.mock("../lib/import-categorization", () => ({ suggestCategories: vi.fn() }));
+vi.mock("../lib/import-categorization", () => ({
+  loadCategorization: vi.fn(),
+  suggestCategories: vi.fn(),
+}));
 
 const home = randomUUID(),
   user = randomUUID(),
@@ -190,16 +195,6 @@ const conflicts = () => listPluggyConflicts(client, home, connection);
 const purchases = () => findInstallmentPurchasesFiltered(client, home);
 const ledger = async () =>
   (await findTransactionsFiltered(client, home, {})).rows;
-function connect(id: string = itemId, cardId: string = card) {
-  const form = new FormData();
-  form.set("itemId", id);
-  form.set("creditCardId", cardId);
-  return connectPluggyAction(idle, form);
-}
-function disconnect() {
-  table("pluggy_connections").length = 0;
-  table("pluggy_accounts").length = 0;
-}
 function seedPlan(numbers: number[]) {
   const id = randomUUID();
   table("installment_groups").push({
@@ -235,6 +230,13 @@ beforeEach(() => {
   });
   f = fixture();
   client = f.client;
+  vi.mocked(loadCategorization).mockResolvedValue({
+    categories: [],
+    subcategories: [],
+    catalog: { householdId: home, categories: [], subcategories: [] },
+    memoryEntries: [],
+    sourceMappings: [],
+  });
   vi.mocked(suggestCategories).mockImplementation(async ({ rows }) => {
     f.events.push("categories");
     return new Map(rows.map((row) => [row.key, choice]));
@@ -246,50 +248,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.resetAllMocks();
 });
-
-it.each([0, 2])("rejects %i credit accounts", async (n) => {
-  disconnect();
-  f.api.accounts = Array.from({ length: n }, () => account);
-  expect(await connect()).toEqual({
-    status: "error",
-    message: "Essa conexão precisa ter exatamente um cartão de crédito.",
-  });
-  expect(f.rpc).not.toHaveBeenCalled();
-});
-it("rejects invalid or unknown items", async () => {
-  disconnect();
-  f.api.failure = "/items/" + itemId;
-  for (const id of [" ", itemId])
-    expect(await connect(id)).toEqual({
-      status: "error",
-      message: "Conexão não encontrada na Pluggy. Confira o ID.",
-    });
-  expect(f.rpc).not.toHaveBeenCalled();
-});
-it.each([true, false])(
-  "connects at the open forecast or current card month (pending %s)",
-  async (pending) => {
-    disconnect();
-    f.api.accounts.push({ id: "checking", type: "BANK" });
-    f.api.rows = [
-      tx("future", 10, {
-        status: pending ? "PENDING" : "POSTED",
-        creditCardMetadata: { billForecastDate: "2030-10-10" },
-      }),
-    ];
-    expect(await connect()).toMatchObject({ status: "success" });
-    expect(table("pluggy_accounts")).toMatchObject([
-      {
-        ...scope,
-        start_bill_month: pending ? "2030-09" : "2030-07",
-        pluggy_account_id: "credit",
-      },
-    ]);
-    expect(table("pluggy_connections")).toMatchObject([
-      { item_id: itemId, bank_name: item.connector.name, owner_user_id: user },
-    ]);
-  },
-);
 
 it("previews net bills and grouped counts, locks before reads, saves once and replays cleanly", async () => {
   const linked = manual(2300);
@@ -486,6 +444,29 @@ it("removes nothing while the bank is still refreshing", async () => {
   f.api.item.status = "UPDATED";
   expect(await run(connection)).toMatchObject({ value: { removed: 1 } });
   expect(table("transactions")).toHaveLength(0);
+});
+it("waits for the refresh to end before giving a dismissed purchase's ID to a lookalike", async () => {
+  const same = { description: "Loja" };
+  f.api.rows = [tx("dismissed", 23, same)];
+  await run(connection);
+  Object.assign(records()[0]!, { state: "dismissed", transaction_id: null });
+  table("transactions").length = 0;
+  f.api.rows = [tx("lookalike", 23, same)];
+  f.api.item.status = "UPDATING";
+  expect(await run(connection)).toMatchObject({ ok: true });
+  expect(records()).toMatchObject([
+    { pluggy_transaction_id: "dismissed", state: "dismissed" },
+  ]);
+  f.api.item.status = "UPDATED";
+  f.api.rows = [tx("dismissed", 23, same), tx("lookalike", 23, same)];
+  expect(await run(connection)).toMatchObject({ value: { created: 1 } });
+  expect(table("transactions")).toHaveLength(1);
+});
+it("reads no app entries when there is no conflict to show", async () => {
+  f.events.length = 0;
+  expect(await conflicts()).toEqual([]);
+  expect(f.events).not.toContain("transactions");
+  expect(f.events).not.toContain("installment_groups");
 });
 it("refuses a busy connection without a fetch or releasing another run", async () => {
   Object.assign(table("pluggy_connections")[0]!, {
@@ -897,7 +878,6 @@ it("keeps syncing a parcel whose installment data changes, and previews it as un
 
 async function expectAllDenied() {
   const results = await Promise.all([
-    connect(),
     preview(connection),
     run(connection),
     resolve(connection, [{ key: "x", action: "keep" }]),
@@ -1054,13 +1034,6 @@ it("checks the linked card and mapping even for a valid household connection", a
   expect(f.rpc).not.toHaveBeenCalled();
 });
 
-it("handles a closed current calendar month with no pending forecast", async () => {
-  disconnect();
-  vi.setSystemTime(new Date("2030-07-24T10:00:00Z"));
-  expect(await connect()).toMatchObject({ status: "success" });
-  expect(table("pluggy_accounts")[0]?.start_bill_month).toBe("2030-08");
-});
-
 it("preserves a held group when one parcel disappears, then dismisses the whole remaining conflict", async () => {
   seedPlan([1, 2, 3]);
   table("installments")[0]!.amount_cents = 1201;
@@ -1081,18 +1054,6 @@ it("preserves a held group when one parcel disappears, then dismisses the whole 
 });
 
 it("rejects malformed input for every action before the lock or bank request", async () => {
-  const form = new FormData();
-  form.set("creditCardId", card);
-  form.set("itemId", itemId);
-  expect(
-    await connectPluggyAction(
-      { status: "bad" } as unknown as typeof idle,
-      form,
-    ),
-  ).toMatchObject({ status: "error" });
-  expect(await connect(itemId, "not-a-card")).toMatchObject({
-    status: "error",
-  });
   expect(await run("bad")).toMatchObject({ ok: false });
   expect(await preview("bad")).toMatchObject({ ok: false });
   expect(

@@ -340,14 +340,12 @@ export type {
 } from "./types.js";
 export type { SyncInfo } from "./repositories.js";
 export {
-  getPluggyCard,
   getPluggyConnection,
   listPluggyConnections,
   getPluggyRecords,
   getPluggyCardRows,
   getPluggyBillEntries,
   getPluggyImportClaims,
-  connectPluggy,
   beginPluggySync,
   applyPluggySync,
   failPluggySync,

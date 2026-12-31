@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppSupabaseClient } from "@family-finance/db";
 
-import { suggestCategories } from "./import-categorization";
+import { loadCategorization, suggestCategories } from "./import-categorization";
 
 const db = vi.hoisted(() => ({
   findCategoriesByHousehold: vi.fn(),
@@ -86,12 +86,17 @@ function rows(...descriptions: string[]) {
   }));
 }
 
-function suggest(
+async function suggest(
   inputRows: ReturnType<typeof rows>,
   deadlineMs = Date.now() + 60_000,
 ) {
   return suggestCategories({
-    client: {} as AppSupabaseClient,
+    categorization: await loadCategorization(
+      {} as AppSupabaseClient,
+      "home",
+      undefined,
+      "expense",
+    ),
     householdId: "home",
     actorUserId: "user",
     budgetKey: "run",

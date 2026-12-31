@@ -33,6 +33,26 @@ Three real OFX files end on the first day of the month after the bill's month.
 - The sync only suggests expense categories.
 - Failures log the database error code, never messages or values.
 
+Second review, 2026-12-30:
+
+- While the bank is still updating, a purchase or plan that could lose a match is
+  left for the next sync as a whole.
+- `billForecastDate` is accepted as a month without a day.
+- Conflict state and categorization no longer repeat the same queries.
+- The migration check starts two syncs at once and expects one to be refused.
+- The end-to-end test starts clean on a retry, and covers the conflicts dialog by
+  keyboard and at phone width.
+- Declined: the OFX check compares every pair of rows. A file is at most 1 MB and
+  the app side is one bill, so it does not matter in practice.
+
+## Connecting a bank
+
+There is no form: the app has one user of sync, so connections are saved by hand
+through `pluggy_connect`, and the panel on `/cards` shows only once one exists.
+Item IDs never go in the repo. Set `start_bill_month` to the month before the
+earliest `billForecastDate` among pending rows; without pending rows, the card's
+first open month. Saving a connection does not activate sync.
+
 ## Not verified
 
 - A full sync against the real Pluggy API. The fake answers the shapes the

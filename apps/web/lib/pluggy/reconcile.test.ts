@@ -841,11 +841,41 @@ describe("vanished records", () => {
     );
   });
 
-  it("replaces IDs but removes nothing from an incomplete list", () => {
+  it("neither replaces nor removes a record from an incomplete list", () => {
     const lost = stored(bank("lost", { amountCents: 400 }));
-    check({ entries: [fresh], records: [stored(old), lost], complete: false }, [
-      { type: "replace_id", recordId: "record-old", entry: fresh },
+    const unrelated = bank("unrelated", { descriptionKey: "unrelated" });
+    check(
+      {
+        entries: [fresh, unrelated],
+        records: [stored(old), lost],
+        complete: false,
+      },
+      [{ type: "create_transaction", entry: unrelated, category }],
+    );
+  });
+
+  it("keeps a dismissed decision away from a lookalike in an incomplete list", () => {
+    const records = [stored(old, { state: "dismissed" })];
+    check({ entries: [fresh], records, complete: false }, []);
+    check({ entries: [old, fresh], records }, [
+      { type: "create_transaction", entry: fresh, category },
     ]);
+  });
+
+  it("waits for a complete list before asking about an ambiguous replacement", () => {
+    const records = [stored(old), stored(bank("prior"))];
+    check({ entries: [fresh], records, complete: false }, []);
+  });
+
+  it("defers a whole plan with a possible replacement in an incomplete list", () => {
+    check(
+      {
+        entries: [parcel(1, "q"), parcel(2, "q")],
+        records: [stored(parcel(1))],
+        complete: false,
+      },
+      [],
+    );
   });
 
   it("never replaces a present record or repeats a missing mark", () => {

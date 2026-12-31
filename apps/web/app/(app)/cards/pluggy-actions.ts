@@ -22,7 +22,6 @@ import {
 } from "../../../lib/pluggy/ofx-check";
 import { requireAuthorizedUser } from "../../../lib/auth";
 import {
-  connectCard,
   PluggySyncError,
   previewSync,
   resolveConflicts,
@@ -42,15 +41,7 @@ export type { SyncInfo } from "@family-finance/db";
 export type ActionState = CardBillActionState;
 export type Result<T> = { ok: true; value: T } | { ok: false; message: string };
 
-const previousState = z.union([
-  z.object({ status: z.literal("idle") }),
-  z.object({ status: z.enum(["success", "error"]), message: z.string() }),
-]);
 const id = z.string().uuid();
-const item = z
-  .string()
-  .trim()
-  .regex(/^[a-zA-Z0-9_-]+$/);
 const choices = z
   .array(
     z
@@ -130,27 +121,6 @@ function actionState(result: Result<unknown>, message: string): ActionState {
   return result.ok
     ? { status: "success", message }
     : { status: "error", message: result.message };
-}
-
-export async function connectPluggyAction(
-  prev: ActionState,
-  formData: FormData,
-): Promise<ActionState> {
-  const result = await execute(
-    "Não foi possível conectar o cartão.",
-    async (context) => {
-      previousState.parse(prev);
-      const fields = z.instanceof(FormData).parse(formData);
-      const itemId = item.safeParse(fields.get("itemId"));
-      if (!itemId.success) throw new PluggySyncError("INVALID_ITEM");
-      await connectCard(
-        context,
-        itemId.data,
-        id.parse(fields.get("creditCardId")),
-      );
-    },
-  );
-  return actionState(result, "Cartão conectado.");
 }
 
 export async function previewPluggySyncAction(

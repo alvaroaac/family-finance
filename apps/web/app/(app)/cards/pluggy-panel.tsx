@@ -3,12 +3,10 @@
 import { useRouter } from "next/navigation";
 import { useState, useTransition, type ReactElement } from "react";
 
-import { Button, Card, Field, Input, Select } from "../../../components/ui";
+import { Button, Card } from "../../../components/ui";
 import { faturaMonthLabel } from "../../../lib/fatura";
 import { formatBrlCents } from "../../../lib/format";
-import { CardBillActionError, useCardBillAction } from "./card-bill-action";
 import {
-  connectPluggyAction,
   previewPluggySyncAction,
   resolvePluggyConflictsAction,
   runPluggySyncAction,
@@ -72,7 +70,7 @@ async function settle<T>(request: Promise<Result<T>>): Promise<Result<T>> {
   }
 }
 
-/** "Sincronização" on /cards: one card per connection, plus the connect form. */
+/** "Sincronização" on /cards: one card per connection. */
 export function PluggyPanel({ view }: { view: PluggyView }): ReactElement {
   return (
     <section className="ff-pluggy" aria-labelledby="sincronizacao">
@@ -82,63 +80,7 @@ export function PluggyPanel({ view }: { view: PluggyView }): ReactElement {
       {view.connections.map((connection) => (
         <ConnectionCard key={connection.id} connection={connection} />
       ))}
-      {view.freeCards.length > 0 ? (
-        <ConnectForm cards={view.freeCards} />
-      ) : null}
     </section>
-  );
-}
-
-function ConnectForm({
-  cards,
-}: {
-  cards: PluggyView["freeCards"];
-}): ReactElement {
-  const { state, pending, onSubmit } = useCardBillAction(connectPluggyAction);
-
-  return (
-    <Card>
-      {/* Sent before the page is interactive, a GET would put the ID in the URL. */}
-      <form method="post" onSubmit={onSubmit}>
-        <div className="ff-form-grid">
-          <Field label="ID da conexão Pluggy">
-            <Input
-              type="text"
-              name="itemId"
-              aria-label="ID da conexão Pluggy"
-              autoComplete="off"
-              required
-            />
-          </Field>
-          <Field label="Cartão">
-            <Select
-              name="creditCardId"
-              aria-label="Cartão"
-              defaultValue={cards.length === 1 ? cards[0]?.id : ""}
-              required
-            >
-              {cards.length === 1 ? null : <option value="">—</option>}
-              {cards.map((card) => (
-                <option key={card.id} value={card.id}>
-                  {card.name}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        </div>
-        <CardBillActionError state={state} />
-        <div className="ff-fatura__buttons">
-          <Button
-            type="submit"
-            variant="primary"
-            loading={pending}
-            loadingText="Conectando…"
-          >
-            Conectar
-          </Button>
-        </div>
-      </form>
-    </Card>
   );
 }
 

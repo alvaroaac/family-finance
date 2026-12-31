@@ -2,7 +2,7 @@ import { normalizeDescription, sha256Hex } from "@family-finance/importers";
 import { describe, expect, it } from "vitest";
 
 import type { PluggyTransaction } from "./client";
-import { openBillMonth, transformCardTransactions } from "./transform";
+import { transformCardTransactions } from "./transform";
 
 const forecast = "2031-01-01T00:00:00.000Z";
 const purchaseDate = "2030-10-01T00:00:00Z";
@@ -199,7 +199,7 @@ describe("transformCardTransactions", () => {
   });
 });
 
-describe("openBillMonth", () => {
+describe("bill before the start", () => {
   it("keeps a saved entry that moved to a bill before the start", () => {
     const moved = ["known", "new"].map((id) =>
       row(id, { creditCardMetadata: { billId: "old" } }),
@@ -209,26 +209,6 @@ describe("openBillMonth", () => {
       { pluggyTransactionId: "known", billMonth: "2030-11" },
     ]);
     expect(skipped.beforeStart).toBe(1);
-  });
-
-  it("uses only the earliest pending forecast and crosses the year boundary", () => {
-    const ignored = [
-      row("closed", {
-        status: "POSTED",
-        creditCardMetadata: { billForecastDate: purchaseDate },
-      }),
-      row("missing", { creditCardMetadata: { billId: "closed" } }),
-    ];
-    expect(openBillMonth(ignored)).toBeNull();
-    expect(
-      openBillMonth([
-        ...ignored,
-        row("later", {
-          creditCardMetadata: { billForecastDate: "2031-04-09T00:00:00Z" },
-        }),
-        row("earlier"),
-      ]),
-    ).toBe("2030-12");
   });
 });
 

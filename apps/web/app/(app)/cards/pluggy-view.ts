@@ -24,11 +24,7 @@ export type PluggyConnectionView = {
   conflicts: ConflictItem[];
 };
 
-export type PluggyView = {
-  connections: PluggyConnectionView[];
-  /** Cards that can still be connected. */
-  freeCards: CardOption[];
-};
+export type PluggyView = { connections: PluggyConnectionView[] };
 
 const CONSENT_WARNING_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -61,7 +57,8 @@ function isSyncAvailable(householdId: string): boolean {
 
 /**
  * Data for the sync panel of /cards, read only from the database. Null when
- * sync is not available to this household, and then the panel is not rendered.
+ * sync is not available to this household or no card is connected, and then the
+ * panel is not rendered. Connections are created directly in the database.
  */
 export async function loadPluggyView(
   client: AppSupabaseClient,
@@ -72,6 +69,7 @@ export async function loadPluggyView(
   if (!isSyncAvailable(householdId)) return null;
 
   const rows = await listPluggyConnections(client, householdId);
+  if (!rows.length) return null;
   const connections = await Promise.all(
     rows.map(async ({ connection, creditCardId }) => ({
       id: connection.id,
@@ -89,11 +87,5 @@ export async function loadPluggyView(
       conflicts: await listPluggyConflicts(client, householdId, connection.id),
     })),
   );
-  const connected = new Set(rows.map((row) => row.creditCardId));
-  return {
-    connections,
-    freeCards: cards
-      .filter((card) => !connected.has(card.id))
-      .map(({ id, name }) => ({ id, name })),
-  };
+  return { connections };
 }

@@ -190,12 +190,17 @@ export async function requestSuggestionChunk(args: {
 
 type CategoryChoice = { categoryId: string; subcategoryId: string | null };
 
+type Categorization = Pick<
+  Awaited<ReturnType<typeof loadCategorization>>,
+  "catalog" | "memoryEntries"
+>;
+
 /**
  * Best-effort categories for expense rows, keyed by row key. Rows without a
  * usable suggestion are absent. `deadlineMs` is an epoch timestamp.
  */
 export async function suggestCategories(input: {
-  client: AppSupabaseClient;
+  categorization: Categorization;
   householdId: string;
   actorUserId: string;
   budgetKey: string;
@@ -207,13 +212,8 @@ export async function suggestCategories(input: {
   }[];
   deadlineMs: number;
 }): Promise<Map<string, CategoryChoice>> {
-  const { client, householdId, actorUserId, budgetKey, deadlineMs } = input;
-  const { catalog, memoryEntries } = await loadCategorization(
-    client,
-    householdId,
-    undefined,
-    "expense",
-  );
+  const { householdId, actorUserId, budgetKey, deadlineMs } = input;
+  const { catalog, memoryEntries } = input.categorization;
   const plan = planCategorizationBatch(
     input.rows.map(({ key, ...row }) => ({
       ...row,
