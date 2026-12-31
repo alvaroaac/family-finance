@@ -72,3 +72,13 @@ Task 9 (going live), one approval at a time.
 - Until PR 51 is merged, do not rsync `supabase/migrations/` from `main` to the
   VPS: `--delete` would remove the applied file and `migrate.sh` would refuse
   to run.
+- Done 2026-12-31: four connections saved, none activated. Nubank and Mercado
+  Pago are linked to their cards from 2026-12. BTG and BTG Investimentos are
+  connection rows only.
+- Both BTG connections return the same two checking accounts and the same card,
+  under different Pluggy IDs. Read accounts from only one of them, or every
+  entry counts twice. BTG Investimentos returned 16 investments, including the
+  only one BTG returned.
+- Mercado Pago's card data has the fields the sync needs, checked read-only by
+  counts: every row has a bill or a forecast, every installment a purchase date,
+  and payments also read "Pagamento recebido".
