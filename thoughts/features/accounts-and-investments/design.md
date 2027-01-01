@@ -1,7 +1,7 @@
 # Checking accounts, investments and dashboard: design
 
 Date: 2027-01-01
-Status: draft for review. No code written.
+Status: approved 2027-01-01 (plan review `rv_jih0ef10`, round 1). No code written.
 Builds on: [pluggy-sync/design.md](../pluggy-sync/design.md) (card sync, PR 51)
 
 ## Goal
@@ -53,24 +53,11 @@ Both BTG connections return the same two accounts. Accounts are read only from B
 
 Card sync was designed to start at the open bill. Importing only the checking history would leave earlier months with income and no card spending.
 
-```decision id=card-history
-label: Card history
-question: Should the card history also be imported, back to the bank's first entry?
-quote: leave earlier months with income and no card spending
-context: 1,669 card purchases are available. 285 of the app's 317 card entries have a match, so about 32 would need a look.
-- A: Yes, for both cards | Every month is comparable. More conflicts to settle on the first run [pick]
-- B: No, keep the open bill as the start | Less to review, but months before July have almost no card spending
-```
+**Decided:** the card history is imported too, back to the bank's first entry, for both cards. Of the app's 317 card entries, 285 have a match, so about 32 need a look.
 
 PR 51 does not have to wait. Card sync can start at the open bill as built, and the older bills are added later as a separate step.
 
-```decision id=btg-card
-label: BTG card
-question: BTG also has a card that is not in the app. Its last entry is from June 2026. Add it?
-quote: the older bills are added later as a separate step
-- A: Add it, for its history | Its bill payments find their card, and its purchases get categories [pick]
-- B: Leave it out | Its bill payments count as plain expenses, without knowing what was bought
-```
+**Decided:** the BTG card is added for its history. Its last entry is from June 2026. Its bill payments then find their card, and its purchases get categories.
 
 ## Linking existing entries
 
@@ -82,14 +69,7 @@ The card rules stay: a single match with the same amount within 5 days is linked
 
 Entries with no match, such as cash, stay on "Conta da casa". It remains the place for what you record on Telegram or the web until the bank entry arrives.
 
-```decision id=unmatched
-label: Entries without a match
-question: After the first import, what happens to existing account entries with no bank match?
-quote: Entries with no match, such as cash, stay on
-context: Up to 47 before the obligation rule. An entry that is really in the bank with another amount would count twice until settled.
-- A: Keep counting them, and list them once for you to keep, link or delete | Nothing disappears on its own [pick]
-- B: Stop counting them until you decide | No double counting, but past totals drop at first
-```
+**Decided:** these entries keep counting, and nothing is deleted or hidden on its own. Claude goes through them after the first import and brings the doubtful ones to you when needed. The app gets no screen for this. Until that is done, an entry that is in the bank with another amount counts twice.
 
 ## Income, expense or internal
 
@@ -98,10 +78,10 @@ Each checking entry gets one type. The first rule that applies wins.
 | Order | Type                  | How it is recognized                                                      | Counts in totals                |
 | ----- | --------------------- | ------------------------------------------------------------------------- | ------------------------------- |
 | 1     | Card bill payment     | Matches a payment received on a card within 3 days                        | No, the purchases already count |
-| 2     | Savings or investment | The bank's operation type                                                 | No                              |
-| 3     | Yield and cashback    | The bank's operation type                                                 | Yes, as income in "Rendimentos" |
+| 2     | Savings or investment | Operation type, description and direction                                 | No                              |
+| 3     | Yield and cashback    | Operation type, description and direction                                 | Yes, as income in "Rendimentos" |
 | 4     | Own transfer          | Your own CPF, or the same amount leaving one account and entering another | No                              |
-| 5     | Between members       | The other member's CPF                                                    | No                              |
+| 5     | Between members       | A person you confirmed as the other member                                | No                              |
 | 6     | Income or expense     | Everything else                                                           | Yes                             |
 
 - Internal movements appear in each account's list with their type. Each side of a transfer is its own row, because each account shows its own movement.
@@ -110,20 +90,9 @@ Each checking entry gets one type. The first rule that applies wins.
 
 **Consequence of rule 5:** the other member's bank is not connected. 58 entries are with that member, and what was bought with that money appears only if it is recorded in the app or that bank is connected later. The dashboard shows the net amount sent, so the gap is visible.
 
-```decision id=member-cpf
-label: Member's CPF
-question: Recognizing these Pix requires knowing the other member's CPF. How should the app keep it?
-quote: 58 entries are with that member
-- A: Store it with the member, visible only inside the household | Simple and exact. It is personal data in the database, unencrypted for now [pick]
-- B: Store only a keyed hash | The CPF is not readable, but it needs one more secret to keep safe
-- C: Recognize by name | No CPF stored, but names vary and can match someone else
-```
+**Decided:** nobody types a CPF. The app finds people whose name matches the other member's name and asks you to confirm. The confirmation is remembered, so later Pix with the same person are recognized even when the name is missing. Before you confirm, nothing is treated as a Pix between members.
 
-```assumption id=yield-labels
-label: Yield and redemptions
-statement: The bank's operation type separates yield from redemptions in every account.
-context: Pluggy labels 250 redemption and yield entries the same way. I will check each account before any import, because a redemption read as yield would inflate income.
-```
+**Checked on 2027-01-01: the operation type alone is not enough.** Mercado Pago marks 158 yield entries as redemptions, and BTG marks 49 as "other". The description together with the direction of the money separates them. Five outgoing BTG entries mention yield and stay unclear. The preview lists them, and no unclear entry counts as income.
 
 ## Categories
 
@@ -138,15 +107,7 @@ Step 2 reads the linked entries during each sync. It writes nothing to merchant 
 
 The usage limits may stop the AI before the whole history is categorized. Later syncs continue with what is left.
 
-```decision id=ai-names
-label: Names sent to AI
-question: Pix descriptions can contain people's names. What may be sent to the AI provider?
-quote: within the existing usage limits
-context: Card descriptions already go to the same provider. They name businesses, not people.
-- A: Only entries that are not with a person (CPF) | Pix to people go straight to grouped review [pick]
-- B: Everything | Less to review, but names of people go to the provider
-- C: Nothing from checking accounts | Most private, most manual work
-```
+**Decided:** every description may go to the AI, but people appear only by first name and one letter, such as "Maria S.". CPFs and other long numbers are removed. If a name cannot be separated safely, the entry goes to the grouped review instead. The same rule covers "Pix no Crédito" purchases on the cards.
 
 ## Investments
 
@@ -159,13 +120,7 @@ context: Card descriptions already go to the same provider. They name businesses
 
 Today "Saiu" leaves out installment parcels. They appear only in the cards figure, so "Sobrou" looks higher than it is. This is fixed here.
 
-```decision id=month-basis
-label: Card spending by month
-question: In which month should card spending count?
-quote: This is fixed here
-- A: The month of the purchase, and each parcel in its own month | Shows what you spent in the month. Same basis as the cards figure today [pick]
-- B: The month the bill is paid | Closer to the money leaving the account, but January shows December's purchases
-```
+**Decided:** spending counts in the month of the purchase, and each parcel in its own month. This is the basis the cards figure uses today.
 
 From top to bottom, with a month selector:
 
@@ -175,7 +130,7 @@ From top to bottom, with a month selector:
 4. **Para onde foi.** Expenses by category, compared with the month before. Uncategorized is shown as its own line, not hidden.
 5. **Cartões e obrigações.** Open bills, parcels to come, and obligations still unpaid.
 6. **Investimentos** and **Caixinhas**, as separate blocks.
-7. **Pra revisar.** Conflicts, entries without a match and uncategorized groups, each with its count.
+7. **Pra revisar.** Conflicts and uncategorized groups, each with its count.
 8. **Movimentações internas.** One closed line with the totals, including the net amount sent between members.
 
 The recent entries list leaves the dashboard. It stays on the transactions page, with a filter for internal movements. Daily yield is grouped by month in lists.
@@ -187,12 +142,7 @@ The recent entries list leaves the dashboard. It stays on the transactions page,
 - Accounts are imported one at a time. If one fails, the others are not affected, and running it again creates no duplicates.
 - Updates, removals and deleted entries follow the card rules.
 
-```assumption id=run-time
-label: Time per import
-statement: The full history of one account imports within one run of 300 seconds.
-quote: Accounts are imported one at a time
-context: The largest account has 727 entries. Not measured. If it does not fit, the import is split by month.
-```
+**Checked on 2027-01-01:** reading the full history of every account and card takes under 3 seconds. The tighter limit is the database, which stops any call after 8 seconds. So the import is saved in parts. If one fails, the parts already saved stay, and running it again continues from there.
 
 ## Database changes
 
@@ -202,15 +152,15 @@ One new migration. Nothing is removed from existing entries, and a backup is mad
 - Checking entries can be stored as bank records, including internal ones.
 - Transactions gain an internal type and a direction for internal movements.
 - New tables hold investments and daily balances, readable only inside the household.
-- The other member's CPF, if option A is chosen above.
+- The people you confirmed, or ruled out, as the other member.
 
 ## Order of work
 
 1. Merge PR 51 and start the card sync with the open bill.
 2. Migration, entry types and matching, tested with made-up data.
 3. Preview each checking account against the real bank. You check the counts, and compare one month with a bank statement.
-4. Import the checking accounts, then the card history if chosen.
+4. Import the checking accounts, then the card history, including the BTG card.
 5. Investments and balances.
 6. Dashboard, built last so it is designed with real data.
 
-After this design is approved, the implementation plan needs its own approval before any code is written.
+The implementation plan is in [plan.md](plan.md). It needs its own approval before any code is written.
