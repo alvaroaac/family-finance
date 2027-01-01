@@ -82,3 +82,20 @@ Task 9 (going live), one approval at a time.
 - Mercado Pago's card data has the fields the sync needs, checked read-only by
   counts: every row has a bill or a forecast, every installment a purchase date,
   and payments also read "Pagamento recebido".
+
+## Checking accounts and investments: read-only findings (2027-01-01)
+
+- Privacy decision: data is visible to the whole household (tenant), never to
+  other households. Permissions inside a household come later.
+- History starts at the end of 2025. Every entry has a date, amount, direction
+  and operation type; almost all have a Pluggy category.
+- Most entries are not income or expense. Own transfers, savings movements and
+  card bill payments must be recognised first. Useful signals: counterparty
+  CPF, a matching entry in another own account, and the operation type.
+- Every "Pagamento recebido" on the two linked cards matched a checking debit
+  of the same amount within 3 days; a few had more than one candidate.
+- Pluggy's category alone is not reliable for this: some card bill payments
+  come as "Services", and many Pix payments only as "Transfers".
+- Every investment has a balance with its date, and a status. Fixed income also
+  has rates and due dates. Movements are available; a return figure is not.
+- "Conta da casa" has manual entries that could duplicate synced ones.
