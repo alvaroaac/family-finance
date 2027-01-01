@@ -16,8 +16,8 @@ import { LOCAL_STORAGE_STATE } from "./e2e/local-env";
  *                             (Google OAuth cannot be scripted headlessly), e.g.
  *                             produced once via a manual login + `page.context().storageState`.
  *
- * `pnpm test:e2e:local` (E2E_LOCAL_SUPABASE=1) runs the card-bill, quick-capture
- * and Fold 6 layout scenarios against the disposable stack from
+ * `pnpm test:e2e:local` (E2E_LOCAL_SUPABASE=1) runs the card-bill, quick-capture,
+ * Fold 6 layout and Pluggy sync (with a fake Pluggy) scenarios against the disposable stack from
  * scripts/e2e-local-stack.sh: a setup project seeds it and signs in with a
  * password user, and the dev server starts on :3100 pointed at that stack,
  * alongside the signed capture stub.
@@ -46,6 +46,9 @@ export default defineConfig({
     : /.*\.spec\.ts/,
   globalSetup: harness ? "./e2e/global-setup.ts" : undefined,
   fullyParallel: false,
+  // The local scenarios share one `next dev` server; run in parallel, its
+  // first-visit compiles push the longer ones past their timeouts.
+  workers: local ? 1 : undefined,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI
@@ -65,7 +68,7 @@ export default defineConfig({
         {
           name: "local-chromium",
           testMatch:
-            /(?:card-bill-payments|quick-capture|fold-layout)\.spec\.ts/,
+            /(?:card-bill-payments|quick-capture|fold-layout|pluggy-sync)\.spec\.ts/,
           dependencies: ["local-setup"],
           use: {
             ...devices["Desktop Chrome"],
@@ -77,7 +80,7 @@ export default defineConfig({
         {
           name: "chromium",
           testIgnore:
-            /(?:card-bill-payments|quick-capture|fold-layout)\.spec\.ts/,
+            /(?:card-bill-payments|quick-capture|fold-layout|pluggy-sync)\.spec\.ts/,
           use: { ...devices["Desktop Chrome"] },
         },
       ],

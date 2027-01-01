@@ -65,6 +65,9 @@ to. With an early closing day (e.g. day 1) nearly every imported purchase lands
 one fatura early, so `/cards` and the bot show the wrong fatura totals.
 Spending numbers are unaffected (D12).
 
+**Pluggy sync (2026-12):** synced entries no longer have this problem, because
+they take the fatura the bank reports. Imported entries still do.
+
 **Current workaround:** Close the fatura with a corrected total ("Ajustar
 total") when the imported sum disagrees with the bank's.
 

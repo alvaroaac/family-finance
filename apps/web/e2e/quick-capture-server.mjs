@@ -10,6 +10,13 @@ import { CAPTURE_DRAFT_PATH } from "../../bot/src/capture.js";
 import { localAdminClient } from "./local-db.js";
 import { todaySp } from "./local-env.js";
 import {
+  PLUGGY_BASE_URL,
+  PLUGGY_CLIENT_ID,
+  PLUGGY_CLIENT_SECRET,
+  PLUGGY_FIXTURE_PATH,
+} from "./pluggy-env.js";
+import { seedPluggyFixtures } from "./pluggy-fixtures.js";
+import {
   configureQuickCaptureEnv,
   LOCAL_STACK_PATH,
   QUICK_CAPTURE_FIXTURE_PATH,
@@ -36,6 +43,8 @@ async function main() {
   const fixture = await seedQuickCaptureFixtures();
   await mkdir(dirname(QUICK_CAPTURE_FIXTURE_PATH), { recursive: true });
   await writeFile(QUICK_CAPTURE_FIXTURE_PATH, JSON.stringify(fixture));
+  const pluggy = await seedPluggyFixtures();
+  await writeFile(PLUGGY_FIXTURE_PATH, JSON.stringify(pluggy));
 
   // Generated only in memory for this run; no real credentials or AI calls.
   const secret = randomBytes(32).toString("hex");
@@ -128,6 +137,11 @@ async function main() {
       ),
       IMPORT_SUGGESTION_URL: `http://127.0.0.1:${address.port}`,
       IMPORT_SUGGESTION_SHARED_SECRET: secret,
+      // The sync scenario runs its fake Pluggy on this loopback address.
+      PLUGGY_BASE_URL,
+      PLUGGY_CLIENT_ID,
+      PLUGGY_CLIENT_SECRET,
+      PLUGGY_HOUSEHOLD_ID: pluggy.sync.householdId,
     },
   });
   const stop = () => {

@@ -141,6 +141,7 @@ describe("summarizeCardBill", () => {
     ["open, overpaid", false, 10000, [12000], "open_covered"],
     ["open, total 0 but paid", false, 0, [500], "open_covered"],
     ["closed, nothing due", true, 0, [], "nothing_due"],
+    ["closed, refunds above charges", true, -500, [], "nothing_due"],
     ["closed, unpaid", true, 10000, [], "closed_unpaid"],
     ["closed, partial (E2)", true, 10000, [4000], "closed_partial"],
     ["closed, completed (E3)", true, 10000, [4000, 6000], "paid"],

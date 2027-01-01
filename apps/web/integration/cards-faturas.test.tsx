@@ -315,7 +315,7 @@ describe("BillCloseForm interactions", () => {
     host.remove();
   });
 
-  async function renderForm(closed = true): Promise<void> {
+  async function renderForm(closed = true, totalCents = 20000): Promise<void> {
     await act(async () => {
       root.render(
         <ToastProvider>
@@ -323,7 +323,7 @@ describe("BillCloseForm interactions", () => {
             creditCardId={ROXINHO.id}
             billMonth="2026-06"
             closed={closed}
-            totalCents={20000}
+            totalCents={totalCents}
           />
         </ToastProvider>,
       );
@@ -341,6 +341,14 @@ describe("BillCloseForm interactions", () => {
   async function click(label: string): Promise<void> {
     await act(async () => button(label).click());
   }
+
+  it("leaves a negative live sum out of the field, which only takes zero or more", async () => {
+    await renderForm(false, -1500);
+    await click("Fechar fatura");
+    const input = host.querySelector<HTMLInputElement>('input[name="total"]')!;
+    expect(input.value).toBe("");
+    expect(input.placeholder).toBe("-15,00");
+  });
 
   it("adjusts the total with the bill reference and shows success", async () => {
     vi.mocked(setCardBillTotalAction).mockResolvedValueOnce({

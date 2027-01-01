@@ -5,6 +5,9 @@
 # touches a developer's regular local stack or data. Every run resets the
 # database and applies all of supabase/migrations from scratch.
 #
+# Another checkout can run its own stack at the same time by setting
+# E2E_STACK_ID (default ff-e2e-local) and E2E_STACK_PORT_PREFIX (default 564).
+#
 #   scripts/e2e-local-stack.sh start   # create/reset the stack, print env
 #   scripts/e2e-local-stack.sh env     # print the env for an already running stack
 #   scripts/e2e-local-stack.sh stop    # stop and delete the stack's data
@@ -12,23 +15,36 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STACK="$ROOT/.e2e-supabase"
-PROJECT_ID="ff-e2e-local"
+PROJECT_ID="${E2E_STACK_ID:-ff-e2e-local}"
+PORT_PREFIX="${E2E_STACK_PORT_PREFIX:-564}"
 EXCLUDED="vector,logflare,imgproxy,studio,edge-runtime,realtime,storage-api,mailpit,postgres-meta"
 
 prepare() {
   mkdir -p "$STACK"
   if [ ! -f "$STACK/supabase/config.toml" ]; then
     (cd "$STACK" && supabase init --force >/dev/null)
-    # Move every port from 543xx to 564xx and pin the project id.
+    # Move every port from 543xx to this stack's prefix and pin the project id.
     sed -i.bak \
       -e "s/^project_id = .*/project_id = \"$PROJECT_ID\"/" \
-      -e 's/= 543\([0-9][0-9]\)/= 564\1/' \
+      -e "s/= 543\([0-9][0-9]\)/= $PORT_PREFIX\1/" \
       "$STACK/supabase/config.toml"
     rm -f "$STACK/supabase/config.toml.bak"
   fi
   rm -rf "$STACK/supabase/migrations"
   mkdir -p "$STACK/supabase/migrations"
   cp "$ROOT"/supabase/migrations/*.sql "$STACK/supabase/migrations/"
+}
+
+# A config.toml left by a run with other overrides would point the commands below
+# at another stack, so refuse to touch anything unless it names this one.
+verify_config() {
+  local config="$STACK/supabase/config.toml"
+  if ! grep -qx "project_id = \"$PROJECT_ID\"" "$config" ||
+    ! grep -qx "port = ${PORT_PREFIX}21" "$config" ||
+    ! grep -qx "port = ${PORT_PREFIX}22" "$config"; then
+    echo "$config is not for stack $PROJECT_ID on ports ${PORT_PREFIX}xx; delete $STACK." >&2
+    exit 1
+  fi
 }
 
 print_env() {
@@ -58,15 +74,18 @@ wait_for_api() {
 case "${1:-}" in
   start)
     prepare
+    verify_config
     (cd "$STACK" && { supabase status >/dev/null 2>&1 || supabase start -x "$EXCLUDED"; })
     (cd "$STACK" && supabase db reset --local --no-seed) >&2
     wait_for_api
     print_env
     ;;
   env)
+    verify_config
     print_env
     ;;
   stop)
+    verify_config
     (cd "$STACK" && supabase stop --no-backup)
     ;;
   *)

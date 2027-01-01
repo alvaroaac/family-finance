@@ -4742,6 +4742,231 @@ details[open] > .ff-timeline__row .ff-timeline__chevron {
   color: var(--ff-ink-soft);
 }
 
+/* ---- Card sync (/cards panel, conflicts dialog, entry labels) ----------- */
+.ff-pluggy {
+  display: grid;
+  gap: 12px;
+  margin-top: 26px;
+}
+
+.ff-pluggy .ff-h2 {
+  margin: 0;
+}
+
+.ff-pluggy__result {
+  font-family: var(--ff-font-body), Inter, sans-serif;
+  font-size: 14px;
+  color: var(--ff-ink);
+}
+
+.ff-pluggy__result:not(:empty) {
+  margin-top: 14px;
+}
+
+.ff-pluggy__result p {
+  margin: 0;
+}
+
+.ff-pluggy__bills {
+  width: 100%;
+  max-width: 420px;
+  margin-top: 12px;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.ff-pluggy__bills th,
+.ff-pluggy__bills td {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--ff-border);
+  font-weight: 500;
+  text-align: right;
+}
+
+.ff-pluggy__bills th {
+  color: var(--ff-ink-soft);
+}
+
+.ff-pluggy__bills th:first-child {
+  text-align: left;
+}
+
+.ff-pluggy__ofx {
+  margin-top: 8px;
+}
+
+.ff-pluggy__ofx summary {
+  padding: 12px 0;
+  cursor: pointer;
+}
+
+.ff-pluggy__result h3 {
+  margin: 16px 0 0;
+}
+
+.ff-pluggy__entries {
+  max-width: 560px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ff-pluggy__entries li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 16px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--ff-border);
+  overflow-wrap: anywhere;
+}
+
+.ff-dialog--conflicts {
+  width: min(94vw, 720px);
+  max-width: 720px;
+  /* Keeps a focused row clear of the sticky footer. */
+  scroll-padding-bottom: 200px;
+}
+
+.ff-conflicts__all {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--ff-font-body), Inter, sans-serif;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.ff-conflicts {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The bank entry on the left, its possible matches on the right. */
+.ff-conflict {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--ff-border);
+  border-radius: var(--ff-radius-md);
+  background: var(--ff-surface-soft);
+  font-family: var(--ff-font-body), Inter, sans-serif;
+  font-size: 13px;
+}
+
+.ff-conflict__entry {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.ff-conflict__entry input[type="radio"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  flex-shrink: 0;
+  border: 1px solid var(--ff-ink-soft);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.ff-conflict__entry input[type="radio"]:checked {
+  border: 5px solid var(--ff-accent);
+}
+
+.ff-dialog--conflicts input:focus-visible {
+  outline: 2px solid var(--ff-accent);
+  outline-offset: 2px;
+}
+
+.ff-conflict__text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ff-conflict__detail {
+  font-size: 12px;
+  color: var(--ff-ink-soft);
+}
+
+.ff-conflict__candidates {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.ff-conflict__candidates legend {
+  padding: 0 0 6px;
+}
+
+/* Stays in sight while a long list scrolls. */
+.ff-conflicts__footer {
+  position: sticky;
+  bottom: 0;
+  display: grid;
+  gap: 10px;
+  padding: 12px 0;
+  border-top: 1px solid var(--ff-border);
+  background: var(--ff-surface);
+}
+
+.ff-conflicts__footer .ff-note,
+.ff-conflicts__footer .ff-alert {
+  margin: 0;
+}
+
+.ff-sync {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  margin-top: 4px;
+  font-family: var(--ff-font-body), Inter, sans-serif;
+  font-size: 12px;
+  color: var(--ff-ink-soft);
+}
+
+.ff-sync .ff-btn--link,
+.ff-card-purchase .ff-btn--link {
+  padding: 2px 0;
+  font-size: 12px;
+}
+
+@media (pointer: coarse) {
+  .ff-sync .ff-btn--link,
+  .ff-card-purchase .ff-btn--link {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+.ff-sync__delete {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+@media (max-width: 520px) {
+  .ff-conflict {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* ---- Quick Capture sheet ------------------------------------------------ */
 
 /* Mockup (Quick Capture): mobile bottom sheet, desktop centered 640px modal;

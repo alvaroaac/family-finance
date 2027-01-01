@@ -71,7 +71,14 @@ export function BillCloseForm({
                 name="total"
                 inputMode="decimal"
                 aria-label="Total da fatura"
-                defaultValue={centsToInputValue(totalCents)}
+                // Refunds can leave a negative sum, which the field does not
+                // accept. Left empty, the bill keeps its live sum.
+                defaultValue={
+                  totalCents < 0 ? "" : centsToInputValue(totalCents)
+                }
+                placeholder={
+                  totalCents < 0 ? centsToInputValue(totalCents) : undefined
+                }
               />
             </Field>
           </div>

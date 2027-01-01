@@ -47,6 +47,9 @@ jobs:
       - name: Verify card bill closing and payments migration
         run: pnpm test:card-bill-migration
 
+      - name: Verify Pluggy sync migration
+        run: pnpm test:pluggy-migration
+
       - name: Build web
         run: pnpm --filter @family-finance/web build
 

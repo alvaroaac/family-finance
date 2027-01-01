@@ -16,6 +16,9 @@ NEVER a Vercel env.
 | `IMPORT_PREVIEW_SIGNING_SECRET`   | independent random 32+ character secret                    | signs short-lived preview/confirmation claims; web-only             |
 | `IMPORT_SUGGESTION_URL`           | the bot's HTTPS origin                                     | HTTPS bot origin; redirects are refused                             |
 | `IMPORT_SUGGESTION_SHARED_SECRET` | same random 32+ character value as `deploy/bot/.env`       | HMAC-authenticates web-to-bot suggestion requests                   |
+| `PLUGGY_CLIENT_ID`                | Pluggy application client id                               | card sync; Vercel only, never on the VPS                            |
+| `PLUGGY_CLIENT_SECRET`            | Pluggy application client secret                           | card sync; Vercel only, never on the VPS                            |
+| `PLUGGY_HOUSEHOLD_ID`             | UUID of the one household allowed to sync                  | card sync; Vercel only, never on the VPS                            |
 
 Do NOT set: `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET` (local-only in
 `apps/web/.env.local`; web data access is RLS/anon + auth cookies).
@@ -31,6 +34,9 @@ never from the hostname.
 Quick capture needs no new Vercel env vars. Its draft and transcription requests
 reuse `IMPORT_SUGGESTION_URL` and `IMPORT_SUGGESTION_SHARED_SECRET`; AI keys
 (including `OPENAI_API_KEY`) stay on the VPS only.
+
+The three `PLUGGY_*` variables go in Vercel only, never on the VPS. Without them
+card sync stays off and the rest of the app is unaffected.
 
 Keep `experimental.serverActions.bodySizeLimit = "2mb"` in
 `apps/web/next.config.mjs` so recorded audio can pass through the server action.

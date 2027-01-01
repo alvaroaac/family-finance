@@ -138,8 +138,10 @@ describe("NewTransactionForm", () => {
 function renderTable(overrides: {
   installmentId: string | null;
   kind: "expense" | "income";
+  sync?: TransactionListItem["sync"];
 }): string {
   const row: TransactionListItem = {
+    sync: overrides.sync ?? null,
     id: "tx-1",
     householdId: "00000000-0000-0000-0000-000000000001",
     description: "Mercado",
@@ -171,6 +173,48 @@ function renderTable(overrides: {
   );
 }
 
+function renderPlan(
+  overrides: Partial<
+    Extract<TransactionLedgerItem, { itemType: "installment_purchase" }>
+  >,
+): string {
+  const row: TransactionLedgerItem = {
+    sync: null,
+    itemType: "installment_purchase",
+    id: "group-1",
+    householdId: "00000000-0000-0000-0000-000000000001",
+    description: "Sofá novo",
+    purchaseDescription: null,
+    purchasedOn: "2026-06-15",
+    totalAmountCents: 120000,
+    installmentCount: 6,
+    creditCardId: "card-1",
+    categoryId: "cat-1",
+    subcategoryId: null,
+    responsibilityScope: "household",
+    responsibleUserId: null,
+    createdByUserId: "11111111-1111-1111-1111-111111111111",
+    firstDueMonth: "2026-06",
+    lastDueMonth: "2026-11",
+    firstInstallmentCents: 20000,
+    ...overrides,
+  };
+  return renderToStaticMarkup(
+    createElement(
+      ToastProvider,
+      null,
+      createElement(TransactionsTable, {
+        rows: [row],
+        categories: [{ id: "cat-1", name: "Casa", kind: "expense" as const }],
+        subcategories: [],
+        responsibles: [{ value: "household", label: "Casa" }],
+        accounts: [{ id: "acct-1", name: "Conta Corrente" }],
+        cards: [{ id: "card-1", name: "Nubank" }],
+      }),
+    ),
+  );
+}
+
 describe("TransactionsTable: payment select", () => {
   it("renders a payment select for a normal row with account and card options", () => {
     const html = renderTable({ installmentId: null, kind: "expense" });
@@ -192,6 +236,7 @@ describe("TransactionsTable: payment select", () => {
 
   it("shows plain text (no select) for a transfer row — card-bill payment, both instruments fixed", () => {
     const row: TransactionListItem = {
+      sync: null,
       id: "tx-transfer-1",
       householdId: "00000000-0000-0000-0000-000000000001",
       description: "Pagamento fatura Nubank",
@@ -228,41 +273,7 @@ describe("TransactionsTable: payment select", () => {
   it.each([null, "Sofá da sala"])(
     "renders both purchase descriptions (label: %s)",
     (purchaseDescription) => {
-      const row: TransactionLedgerItem = {
-        itemType: "installment_purchase",
-        id: "group-1",
-        householdId: "00000000-0000-0000-0000-000000000001",
-        description: "Sofá novo",
-        purchaseDescription,
-        purchasedOn: "2026-06-15",
-        totalAmountCents: 120000,
-        installmentCount: 6,
-        creditCardId: "card-1",
-        categoryId: "cat-1",
-        subcategoryId: null,
-        responsibilityScope: "household",
-        responsibleUserId: null,
-        createdByUserId: "11111111-1111-1111-1111-111111111111",
-        firstDueMonth: "2026-06",
-        lastDueMonth: "2026-11",
-        firstInstallmentCents: 20000,
-      };
-      const html = renderToStaticMarkup(
-        createElement(
-          ToastProvider,
-          null,
-          createElement(TransactionsTable, {
-            rows: [row],
-            categories: [
-              { id: "cat-1", name: "Casa", kind: "expense" as const },
-            ],
-            subcategories: [],
-            responsibles: [{ value: "household", label: "Casa" }],
-            accounts: [{ id: "acct-1", name: "Conta Corrente" }],
-            cards: [{ id: "card-1", name: "Nubank" }],
-          }),
-        ),
-      );
+      const html = renderPlan({ purchaseDescription });
       expect(html).toContain("Sofá novo");
       if (purchaseDescription) {
         expect(html.split("Nome no banco: Sofá novo")).toHaveLength(3);
@@ -280,6 +291,47 @@ describe("TransactionsTable: payment select", () => {
       expect(html).not.toContain("Editar Sofá novo");
     },
   );
+});
+
+describe("TransactionsTable: sync labels", () => {
+  const sync: NonNullable<TransactionListItem["sync"]> = {
+    verified: false,
+    missing: false,
+    bankAmountCents: 1234,
+    bankOccurredOn: "2026-01-12",
+    recordIds: ["record-1"],
+    createdBySync: true,
+  };
+  const DELETE_PLAN = "Excluir Sofá novo";
+
+  it("shows them in both layouts for a synced entry", () => {
+    const html = renderTable({
+      installmentId: null,
+      kind: "expense",
+      sync,
+    });
+    for (const text of [
+      "Sincronizado · não verificado",
+      "Valor no banco: R$\u00a012,34",
+      "Data no banco: 12/01",
+      ">Confirmar<",
+    ])
+      expect(html.split(text)).toHaveLength(3);
+  });
+
+  it("adds nothing to an entry that never came from sync", () => {
+    const html = renderTable({ installmentId: null, kind: "expense" });
+    expect(html).not.toContain("ff-sync");
+  });
+
+  it.each([
+    ["created by sync", sync, true],
+    ["linked by sync", { ...sync, createdBySync: false }, false],
+    ["entered by hand", null, false],
+  ])("lets a plan %s be deleted: %s", (_, planSync, deletable) => {
+    const html = renderPlan({ sync: planSync });
+    expect(html.includes(DELETE_PLAN)).toBe(deletable);
+  });
 });
 
 describe("TransactionsTable: amount edit", () => {

@@ -388,6 +388,7 @@ export {
   aiBatchReplyEnvelopeSchema,
   planCategorizationBatch,
   chunkAiSuggestionItems,
+  validChoice,
   parseAiBatchReply,
   applyAiBatchReply,
 } from "./batch.js";
